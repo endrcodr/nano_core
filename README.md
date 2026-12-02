@@ -1,7 +1,9 @@
 # Nano: The easy-read, easy-compile coding language
 Nano is a coding language designed to be simple, straightforward, and easily readable by humans. It runs via a compiler to x86-64 ASM code, making it an excellent choice for coding applications and other such programs while remaining easy to read and debug.
+
 # Getting started:
 Start by learning the basics of Python. This language was built primarily on the Python language, and many scripts that work in Python will work in Nano, as long as it doesn't involve any extensions that haven't yet been ported to Nano. Nano is a lower-level language, however, and studying Nano-specific syntax is never a bad idea.
+Notice: the Nano tutorial script is currently out-of-date and does not have syntax consistent with the official language. We are sorry for this inconvenience.
 
 # Requirements:
 NASM assembler, and a computer running Windows 11 or Linux. We hope to soon come out with our own OS with this compiler built-in.
