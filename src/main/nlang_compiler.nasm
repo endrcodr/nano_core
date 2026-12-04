@@ -527,7 +527,7 @@ section .text
 ;   rsi = cursor        r12 = end of input     r13 = comment state
 ;   r14 = statement flag (FN_*)                r15 = base of var_table
 ;   rdi = start of the current token, rbx = error code
-compile:
+compile_legacy:
     push rbx
     push rsi
     push rdi
@@ -5485,3 +5485,6 @@ section .text
 ; Was `section .data / nlang_writer db '...' / %include nlang_writer`, which is
 ; invalid (%include needs a quoted path and must be at file level).
 %include "nlang_writer.nasm"
+%include "nlang_flags.nasm"
+%include "nlang_opt.nasm"
+%include "nlang_gen.nasm"
