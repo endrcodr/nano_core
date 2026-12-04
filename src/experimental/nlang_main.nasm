@@ -70,7 +70,7 @@ global _start
 %include "nlang_opener.nasm"
 %include "nlang_compiler.nasm"
 %include "nlang_flags.nasm"
-%include "nlang_asm.nasm"
+%include "nlang_interpreter.nasm"
 
 section .bss
     os_h    resq 1
