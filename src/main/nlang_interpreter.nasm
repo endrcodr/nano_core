@@ -1467,6 +1467,11 @@ h_unary:
 
 ; ---- imul r, r/m ---------------------------------------------------------------------------------------------------------------
 h_imul:
+    cmp  byte [a_nops], 1
+    jne  .two
+    mov  byte [cur_n], 5        ; imul r/m: the one-operand form is F7 /5 (rdx:rax = rax * r/m), laid out like neg / div / idiv
+    jmp  h_unary
+.two:
     cmp  byte [a_nops], 2
     jne  h_alu.form
     cmp  byte [opd_a + O_KIND], 1

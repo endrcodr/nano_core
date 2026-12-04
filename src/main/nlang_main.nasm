@@ -97,6 +97,22 @@ nano_start:
     call main_opener            ; eax = 0 ok, 1 failure
     test eax, eax
     jnz  .cannot_read           ; don't compile if the file couldn't be read
+    cmp  byte [flags_flag], 0
+    je   .nflags
+    call p1_run                 ; --flags: the new front end only, then the dump
+    test eax, eax
+    jnz  .flags_no
+    call fl_dump
+    xor  eax, eax
+    jmp  .exit
+.flags_no:
+    mov  ecx, 2
+    lea  rdx, [fl_s_msg_unsup]
+    mov  r8d, fl_s_msg_unsup_len
+    call os_write_std
+    mov  eax, 3
+    jmp  .exit
+.nflags:
     call compile                ; eax = 0 ok (errors exit through `error`)
 .exit:
     mov  ecx, eax               ; exit code
@@ -119,22 +135,22 @@ section .data
 STR s_run_asm, "nlang: assembler error "
 STR s_run_line, " at line "
 STR s_run_nl, `\n`
-STR s_run_map, `nlang: cannot map memory for the program\n`
-STR s_run_win, `nlang: --run only runs programs for the system nlang itself runs on (not --win64 / --linux of the other one)\n`
-STR s_run_imp, `nlang: cannot find a Windows function the program needs\n`
+STR s_run_map, "nlang: cannot map memory for the program\n"
+STR s_run_win, "nlang: --run only runs programs for the system nlang itself runs on (not --win64 / --linux of the other one)\n"
+STR s_run_imp, "nlang: cannot find a Windows function the program needs\n"
 s_run_start: db "_start"
-s_run_main:  db "main"
-s_run_k32:   db "kernel32.dll", 0
+s_run_main: db "main"
+s_run_k32: db "kernel32.dll", 0
 STR s_st_a, `\nsection .data\n__imp_`
 STR s_st_b, `: dq 0\nsection .text\n`
 STR s_st_c, `: jmp [__imp_`
 STR s_st_d, `]\n`
 section .bss
-ext_tab: resb 64 * 32           ; the externs of the program: a length byte, then up to 31 characters
+ext_tab: resb 64 * 32
 ext_cnt: resd 1
-ext_i:   resd 1
-ext_h:   resq 1
-ext_fn:  resq 1
+ext_i: resd 1
+ext_h: resq 1
+ext_fn: resq 1
 ext_len: resd 1
 ext_buf: resb 64
 section .text
@@ -144,7 +160,7 @@ section .text
     call emit_bytes
 %endmacro
 interp_run:
-    sub  rsp, 72                ; entry rsp is 8 mod 16: now aligned, 32 bytes of shadow space for Windows calls
+    sub  rsp, 72
 %ifdef HOST_LINUX
     cmp  byte [target], 1
 %else
@@ -161,7 +177,7 @@ interp_run:
     test eax, eax
     jnz  .asmerr
 %ifdef HOST_LINUX
-    mov  eax, 9                 ; mmap(ASM_BASE, size, RWX, PRIVATE|ANON|FIXED_NOREPLACE)
+    mov  eax, 9
     mov  edi, ASM_BASE
     mov  rsi, [asm_size]
     mov  edx, 7
@@ -170,7 +186,7 @@ interp_run:
     xor  r9d, r9d
     syscall
 %else
-    mov  ecx, ASM_BASE          ; VirtualAlloc(ASM_BASE, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)
+    mov  ecx, ASM_BASE
     mov  rdx, [asm_size]
     mov  r8d, 0x3000
     mov  r9d, 0x40
@@ -188,26 +204,26 @@ interp_run:
     call asm_lookup
     test rax, rax
     jz   .asmerr
-    jmp  rax                    ; the program's own _start: it ends with the exit system call
+    jmp  rax
 %else
     lea  rcx, [s_run_k32]
     call GetModuleHandleA
     mov  [ext_h], rax
     mov  dword [ext_i], 0
-.imp:                           ; for every extern: GetProcAddress, then store it behind __imp_NAME
+.imp:
     mov  eax, [ext_i]
     cmp  eax, [ext_cnt]
     jae  .imp_done
     shl  eax, 5
     lea  rbx, [ext_tab + rax]
-    movzx ecx, byte [rbx]       ; length of the name
+    movzx ecx, byte [rbx]
     mov  [ext_len], ecx
-    lea  rdi, [ext_buf + 6]     ; "__imp_" + name, kept for the lookup
+    lea  rdi, [ext_buf + 6]
     lea  rsi, [rbx + 1]
     rep  movsb
-    mov  byte [rdi], 0          ; the plain name, NUL ended, is at ext_buf + 6
+    mov  byte [rdi], 0
     mov  dword [ext_buf], '__im'
-    mov  word [ext_buf + 4], 'p_'
+    mov  word [ext_buf + 4], 'p_' 
     mov  rcx, [ext_h]
     lea  rdx, [ext_buf + 6]
     call GetProcAddress
@@ -217,7 +233,7 @@ interp_run:
     lea  rsi, [ext_buf]
     mov  ecx, [ext_len]
     add  ecx, 6
-    call asm_lookup             ; the address of __imp_NAME in the image
+    call asm_lookup
     test rax, rax
     jz   .asmerr
     mov  rdx, [ext_fn]
@@ -232,7 +248,7 @@ interp_run:
     jz   .asmerr
     and  rsp, -16
     sub  rsp, 32
-    call rax                    ; main: sub rsp, 40 ... it ends with ExitProcess
+    call rax
     xor  ecx, ecx
     call os_exit
 .noimp:
@@ -279,7 +295,7 @@ win_collect_externs:
     mov  dword [ext_cnt], 0
     lea  rsi, [out_buf]
     mov  rdi, rsi
-    add  rdi, [out_len]         ; the end of the text
+    add  rdi, [out_len]
 .line:
     lea  rax, [rsi + 8]
     cmp  rax, rdi
@@ -290,7 +306,7 @@ win_collect_externs:
     jne  .next
     cmp  byte [rsi + 6], ' '
     jne  .next
-    lea  r8, [rsi + 7]          ; the name
+    lea  r8, [rsi + 7]
     xor  ecx, ecx
 .len:
     movzx eax, byte [r8 + rcx]
@@ -304,7 +320,7 @@ win_collect_externs:
 .got:
     test ecx, ecx
     jz   .next
-    xor  edx, edx               ; already in the table?
+    xor  edx, edx
 .dup:
     cmp  edx, [ext_cnt]
     jae  .add
@@ -323,7 +339,7 @@ win_collect_externs:
     pop  rcx
     pop  rdi
     pop  rsi
-    je   .next                  ; the same name
+    je   .next
 .dup_next:
     inc  edx
     jmp  .dup
@@ -352,7 +368,6 @@ win_collect_externs:
 .done:
     ret
 
-; append the stub of every extern to out_buf (the assembler ignores `extern` itself)
 win_emit_stubs:
     mov  dword [ext_i], 0
 .each:
@@ -400,10 +415,10 @@ os_cmdline:
     ret
 
 os_write_std:
-    sub  rsp, 40                ; entry rsp is 8 mod 16: 32 shadow + 1 stack arg keeps calls aligned
+    sub  rsp, 40
     mov  [os_p], rdx
     mov  [os_l], r8
-    mov  eax, ecx               ; 1 / 2  ->  -11 (STD_OUTPUT_HANDLE) / -12 (STD_ERROR_HANDLE)
+    mov  eax, ecx
     neg  eax
     sub  eax, 10
     mov  ecx, eax
@@ -422,17 +437,17 @@ os_read_file:
     push rbx
     push rsi
     push rdi
-    sub  rsp, 64                ; 32 shadow + 3 stack args (CreateFileA has 7 params); keeps 16-byte alignment
-    mov  rsi, rdx               ; buffer
-    mov  rdi, r8                ; size
-    mov  edx, 0x80000000        ; GENERIC_READ
-    mov  r8d, 1                 ; FILE_SHARE_READ
-    xor  r9d, r9d               ; no security attributes
-    mov  qword [rsp + 32], 3    ; OPEN_EXISTING
-    mov  qword [rsp + 40], 0x80 ; FILE_ATTRIBUTE_NORMAL
-    mov  qword [rsp + 48], 0    ; no template
+    sub  rsp, 64
+    mov  rsi, rdx
+    mov  rdi, r8
+    mov  edx, 0x80000000
+    mov  r8d, 1
+    xor  r9d, r9d
+    mov  qword [rsp + 32], 3
+    mov  qword [rsp + 40], 0x80
+    mov  qword [rsp + 48], 0
     call CreateFileA
-    cmp  rax, -1                ; INVALID_HANDLE_VALUE
+    cmp  rax, -1
     je   .fail
     mov  [os_h], rax
     mov  rcx, rax
@@ -440,9 +455,9 @@ os_read_file:
     mov  r8d, edi
     lea  r9, [os_n]
     mov  qword [os_n], 0
-    mov  qword [rsp + 32], 0    ; lpOverlapped = NULL
+    mov  qword [rsp + 32], 0
     call ReadFile
-    mov  ebx, eax               ; keep result across CloseHandle (rbx is non-volatile)
+    mov  ebx, eax
     mov  rcx, [os_h]
     call CloseHandle
     test ebx, ebx
@@ -460,27 +475,27 @@ os_read_file:
 
 os_write_file:
     push rbx
-    sub  rsp, 64                ; entry rsp is 8 mod 16: push + 64 keeps calls aligned
+    sub  rsp, 64
     mov  [os_p], rdx
     mov  [os_l], r8
-    mov  edx, 0x40000000        ; GENERIC_WRITE
+    mov  edx, 0x40000000
     xor  r8d, r8d
     xor  r9d, r9d
-    mov  qword [rsp + 32], 2    ; CREATE_ALWAYS
-    mov  qword [rsp + 40], 0x80 ; FILE_ATTRIBUTE_NORMAL
+    mov  qword [rsp + 32], 2
+    mov  qword [rsp + 40], 0x80
     mov  qword [rsp + 48], 0
     call CreateFileA
     cmp  rax, -1
     je   .fail
     mov  [os_h], rax
     mov  rcx, rax
-    mov  rdx, [os_p]
-    mov  r8d, [os_l]
+    mov  rdx, rsi
+    mov  r8d, edi
     lea  r9, [os_n]
     mov  qword [os_n], 0
     mov  qword [rsp + 32], 0
     call WriteFile
-    mov  ebx, eax               ; RBX is non-volatile: survives CloseHandle
+    mov  ebx, eax
     mov  rcx, [os_h]
     call CloseHandle
     test ebx, ebx
@@ -503,34 +518,33 @@ os_write_file:
 
 os_exit:
     mov  edi, ecx
-    mov  eax, 60                ; exit
+    mov  eax, 60
     syscall
 
 os_write_std:
     push rsi
     push rdi
-    mov  edi, ecx               ; the file descriptor: 1 = stdout, 2 = stderr
+    mov  edi, ecx
     mov  rsi, rdx
     mov  rdx, r8
-    mov  eax, 1                 ; write
+    mov  eax, 1
     syscall
     pop  rdi
     pop  rsi
     ret
 
-; The command line is rebuilt from argv in the form the opener reads:  prog arg arg  (spaces inside an argument: "quoted")
 os_cmdline:
     push rsi
     push rdi
     push rbx
     lea  rdi, [os_cmd]
-    lea  r8, [os_cmd + 4000]    ; (the end: what does not fit is dropped)
+    lea  r8, [os_cmd + 4000]
     mov  rbx, [os_argv]
 .arg:
     mov  rsi, [rbx]
     test rsi, rsi
     jz   .end
-    xor  ecx, ecx               ; 1 when the argument contains a space
+    xor  ecx, ecx
     mov  rdx, rsi
 .scan:
     mov  al, [rdx]
@@ -588,24 +602,24 @@ os_read_file:
     push rbx
     push rsi
     push rdi
-    mov  r9, rdx                ; buffer
-    mov  r10, r8                ; size
+    mov  r9, rdx
+    mov  r10, r8
     mov  rdi, rcx
-    xor  esi, esi               ; O_RDONLY
+    xor  esi, esi
     xor  edx, edx
-    mov  eax, 2                 ; open
+    mov  eax, 2
     syscall
     test rax, rax
     js   .fail
-    mov  ebx, eax               ; the file descriptor
-    xor  r8d, r8d               ; bytes read so far
+    mov  ebx, eax
+    xor  r8d, r8d
 .rd:
     mov  rdx, r10
     sub  rdx, r8
-    jz   .rdone                 ; the buffer is full
+    jz   .rdone
     lea  rsi, [r9 + r8]
     mov  edi, ebx
-    xor  eax, eax               ; read
+    xor  eax, eax
     syscall
     test rax, rax
     js   .rfail
@@ -614,7 +628,7 @@ os_read_file:
     jmp  .rd
 .rdone:
     mov  edi, ebx
-    mov  eax, 3                 ; close
+    mov  eax, 3
     syscall
     mov  rax, r8
     jmp  .out
@@ -634,24 +648,24 @@ os_write_file:
     push rbx
     push rsi
     push rdi
-    mov  r9, rdx                ; bytes
-    mov  r10, r8                ; length
+    mov  r9, rdx
+    mov  r10, r8
     mov  rdi, rcx
-    mov  esi, 0x241             ; O_WRONLY | O_CREAT | O_TRUNC
-    mov  edx, 0x1A4             ; mode 0644
-    mov  eax, 2                 ; open
+    mov  esi, 0x241
+    mov  edx, 0x1A4
+    mov  eax, 2
     syscall
     test rax, rax
     js   .fail
     mov  ebx, eax
-    xor  r8d, r8d               ; bytes written so far
+    xor  r8d, r8d
 .wr:
     mov  rdx, r10
     sub  rdx, r8
     jz   .wdone
     lea  rsi, [r9 + r8]
     mov  edi, ebx
-    mov  eax, 1                 ; write
+    mov  eax, 1
     syscall
     test rax, rax
     jle  .wfail
@@ -659,7 +673,7 @@ os_write_file:
     jmp  .wr
 .wdone:
     mov  edi, ebx
-    mov  eax, 3                 ; close
+    mov  eax, 3
     syscall
     xor  eax, eax
     jmp  .out

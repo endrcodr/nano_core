@@ -16,7 +16,10 @@ section .bss
     verbose     resb 1              ; 1 with -v / --verbose: show every statement
     run_flag    resb 1              ; 1 with -r / --run: assemble in memory and run, write no .nasm
     no_opt      resb 1              ; 1 with --no-opt / -O0: leave the generated code as it is
-    resb 5
+    flags_flag  resb 1              ; 1 with --flags: show the flags of the new front end and stop
+    legacy_flag resb 1              ; 1 with --legacy: the old single-pass compiler
+    p2_off      resb 1              ; 1 with --no-p2 (or --no-opt): skip Phase 2, the flag optimizer
+    resb 3
     buffer      resb BUFFER_SIZE
 
 section .text
@@ -108,6 +111,70 @@ main_opener:
     add  rsi, rcx
     jmp  .skip_spaces
 .try_noopt:                     ; --no-opt  or  -O0
+    cmp  dword [rsi], '--fl'    ; --flags
+    jne  .try_legacy
+    cmp  word [rsi + 4], 'ag'
+    jne  .path
+    cmp  byte [rsi + 6], 's'
+    jne  .path
+    movzx eax, byte [rsi + 7]
+    test al, al
+    jz   .set_flags
+    cmp  al, ' '
+    je   .set_flags
+    cmp  al, '2'                ; --flags2: the flags after Phase 2
+    jne  .path
+    movzx eax, byte [rsi + 8]
+    test al, al
+    jz   .set_flags2
+    cmp  al, ' '
+    jne  .path
+.set_flags2:
+    mov  byte [flags_flag], 2
+    add  rsi, 8
+    jmp  .skip_spaces
+.set_flags:
+    mov  byte [flags_flag], 1
+    add  rsi, 7
+    jmp  .skip_spaces
+.try_legacy:                    ; --legacy
+    cmp  dword [rsi], '--le'
+    jne  .try_p
+    cmp  dword [rsi + 4], 'gacy'
+    jne  .path
+    movzx eax, byte [rsi + 8]
+    test al, al
+    jz   .set_legacy
+    cmp  al, ' '
+    jne  .path
+.set_legacy:
+    mov  byte [legacy_flag], 1
+    add  rsi, 8
+    jmp  .skip_spaces
+.try_p:                         ; --no-p2 (no flag optimizer)   --no-p4 (no assembly optimizer)
+    cmp  dword [rsi], '--no'
+    jne  .try_noopt2
+    cmp  word [rsi + 4], '-p'
+    jne  .try_noopt2
+    movzx ecx, byte [rsi + 6]
+    movzx eax, byte [rsi + 7]
+    test al, al
+    jz   .p_end
+    cmp  al, ' '
+    jne  .path
+.p_end:
+    cmp  cl, '2'
+    je   .set_p2off
+    cmp  cl, '4'
+    jne  .path
+    mov  byte [no_opt], 1
+    jmp  .p_done
+.set_p2off:
+    mov  byte [p2_off], 1
+.p_done:
+    add  rsi, 7
+    jmp  .skip_spaces
+.try_noopt2:
     cmp  dword [rsi], '--no'
     jne  .try_o0
     cmp  dword [rsi + 4], '-opt'
@@ -129,6 +196,7 @@ main_opener:
     jne  .path
 .set_noopt:
     mov  byte [no_opt], 1
+    mov  byte [p2_off], 1
     add  rsi, rcx
     jmp  .skip_spaces
 .try_win:                       ; --win64
@@ -227,8 +295,28 @@ main_opener:
     mov  [bytes_read], rax
     cmp  rax, BUFFER_SIZE
     jae  .fail                  ; file too big for the buffer (would be truncated)
+    cmp  byte [flags_flag], 0
+    jne  .flags                 ; --flags: the new front end only, then the dump, then the end
     xor  eax, eax
     jmp  .done
+.flags:
+    call p1_run
+    test eax, eax
+    jnz  .flags_no
+    cmp  byte [flags_flag], 2
+    jne  .dump
+    call p2_run
+.dump:
+    call fl_dump
+    xor  ecx, ecx
+    call os_exit                ; never returns
+.flags_no:
+    mov  ecx, 2
+    lea  rdx, [fl_s_msg_unsup]
+    mov  r8d, fl_s_msg_unsup_len
+    call os_write_std
+    mov  ecx, 3
+    call os_exit
 
 .fail:
     mov  eax, 1
