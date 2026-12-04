@@ -1,0 +1,103 @@
+BUILD, INSTALL, AND USE NANO
+============================
+
+This guide builds the Nano compiler from the source in this repository, then
+shows how to try the tutorials. There is currently no packaged installer or
+prebuilt release documented here, so the practical way to install Nano is to
+build it yourself and run the resulting executable (or place it in a directory
+that is already on your PATH).
+
+Before you begin
+----------------
+1. Get a copy of this repository on your computer. For example:
+
+   git clone https://github.com/endrcodr/nano_core.git
+
+2. Install NASM (the Netwide Assembler).
+3. On Linux, make sure `ld` is available. On Windows, use a Visual Studio or
+   Build Tools developer command prompt that provides `link.exe` and
+   `kernel32.lib`.
+4. Open a terminal in the cloned repository, then change to the compiler folder:
+
+   cd nano_core/src/main
+
+Build the Nano compiler on Linux
+--------------------------------
+Run these commands from src/main:
+
+   nasm -f elf64 nlang_main.nasm -o nlang.o
+   ld nlang.o -o nlang
+
+The resulting compiler is ./nlang. The compiler source includes its companion
+NASM files from this folder, so keep the working directory here while building.
+
+Build the Nano compiler on Windows
+----------------------------------
+Run these commands from src/main in a Visual Studio / Build Tools developer
+command prompt:
+
+   nasm -f win64 nlang_main.nasm -o nlang.obj
+   link /subsystem:console /entry:main nlang.obj kernel32.lib
+
+The resulting compiler is nlang.exe. If the linker cannot find kernel32.lib,
+open the correct developer command prompt for your installed build tools.
+
+Install or keep it local
+------------------------
+The build creates a standalone compiler executable; it does not install a
+system-wide package. You can keep it in src/main and run it from there, or copy
+it to a directory on your PATH. On Linux, preserve the executable permission
+when copying it. On Windows, keep nlang.exe in a convenient folder and add that
+folder to PATH only if you want to invoke it from any working directory.
+
+Use Nano: compile a script
+--------------------------
+From the repository root, compile the beginner example by providing its path:
+
+   ./src/main/nlang src/getting_started/example_script.n
+
+On Windows, the equivalent command is:
+
+   src\main\nlang.exe src\getting_started\example_script.n
+
+Without a run flag, Nano writes an assembly file beside the input. For example,
+example_script.n produces example_script.nasm. Nano prints the output path when
+the compilation succeeds. The .nasm file is assembly source, not the finished
+program; use NASM and a linker to turn it into an executable.
+
+You can ask the compiler to run the example directly instead:
+
+   ./src/main/nlang -r src/getting_started/example_script.n
+
+   src\main\nlang.exe -r src\getting_started\example_script.n
+
+The -r (or --run) option assembles and runs the generated program in memory,
+without writing a .nasm output file. This is a convenient first check. The
+compiler also accepts -v (or --verbose) to show each statement as it compiles.
+
+Build a generated program separately (Linux)
+--------------------------------------------
+If you compiled without -r and want a standalone Linux executable, run NASM and
+the linker on the generated assembly. For the beginner example, from the
+repository root:
+
+   nasm -f elf64 src/getting_started/example_script.nasm -o example.o
+   ld example.o -o example
+   ./example
+
+The compiler defaults to generating programs for the operating system it was
+built for. Use --linux or --win64 when you intentionally want assembly for the
+other target; you must then assemble and link using that target's tools.
+
+Common questions
+----------------
+- "Cannot read the input file": check the path, spelling, and extension. Nano
+  accepts .n, .nc, and .ns files.
+- "nasm: command not found": install NASM and open a new terminal.
+- A Windows linker error: check that you are using the developer command prompt
+  and that the Windows SDK / kernel32.lib is installed.
+- A syntax error: read the reported line number and compare the example with
+  the current syntax in example_script.n. The old tutorial script was outdated.
+
+Have fun exploring Nano! Make a copy of an example before experimenting, and
+change one small thing at a time so it is easy to understand what happened.

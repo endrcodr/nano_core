@@ -1,0 +1,48 @@
+# Nano advanced mechanics: functions, lists, and bit strings
+# ----------------------------------------------------------
+# This is a separate, optional tutorial. Start with example_script.n first.
+# Build/run instructions are in "2. Build, Install, and Use Nano.txt".
+
+# 1. Functions
+# A def is called by its name and arguments. Typed parameters and a return type
+# make the function's interface clear. `ret` sends a value back to the caller.
+def add (num left, num right) num:
+    ret left + right
+
+var num answer = add(20, 22)
+
+# 2. Lists
+# Nano lists hold numbers or short strings. They start empty, and items are
+# added with append. This example sorts the numbers into ascending order.
+list num scores
+list.scores.append 18
+list.scores.append 7
+list.scores.append 12
+list.scores.sort
+var num score_count = list.scores.length
+
+# Other list operations include insert, remove, and clear. List indexes start
+# at zero; a bad index is a runtime error, so check the list length first.
+
+# 3. Binary values (bin)
+# A bin is a sequence of bits, not text. The length is counted in bits, and
+# indexing starts from the left at position zero.
+var bin permissions = 0b1010
+var num permission_bits = permissions.length
+var num first_bit = permissions[0]
+
+# Bin operations include shifts (<< and >>), rotations (<<< and >>>), and
+# bitwise and/or/xor. A comma joins two bins, so this example adds one bit.
+var bin extended_permissions = permissions , 0b1
+var bin shifted_permissions = permissions << 1
+
+# 4. Keep advanced system features deliberate
+# Nano also provides fs. operations for files and mem. operations for memory.
+# File operations can change files on disk. The normal mem. mode uses a bounded
+# arena; [mem-mode ADVANCED] switches to unchecked real addresses and can crash
+# or corrupt a program. Do not enable that mode unless you understand the risk.
+# The examples above are self-contained and do not read or write files.
+
+# Try changing the function arguments, list values, or bit pattern one at a
+# time. When you are ready, read the compiler error line carefully if Nano
+# rejects a change; it is usually pointing at the expression to check.

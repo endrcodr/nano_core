@@ -1,4 +1,42 @@
-Download VSCode or another similar text editor.  
-Open the 'example.n' script in the text editor.
-Continue to the end of the 'example.n' script.
-Once that's done, you're all set to start coding in Nano! 
+WELCOME TO NANO — GETTING STARTED
+=================================
+
+Welcome! This folder is a friendly, hands-on introduction to Nano. The old
+example tutorial used syntax that no longer matches the compiler, so these
+materials have been refreshed for the current source in src/main.
+
+A good path through the tutorials
+---------------------------------
+1. Read this page to get oriented.
+2. Follow "2. Build, Install, and Use Nano.txt" to build the compiler and try
+   the example scripts.
+3. Open example_script.n and work through the language basics in order. The
+   comments explain what each section is teaching.
+4. When you are comfortable with the basics, try advanced_mechanics.n. It is a
+   separate script so advanced topics do not get in the way of the first steps.
+5. Keep "3. Language Basics.txt" nearby as a quick reference.
+
+What is Nano?
+-------------
+Nano is a small, human-readable language. The compiler in src/main reads Nano
+source files and writes x86-64 NASM assembly. Nano source files use .n; included
+source and package files use .ns. The compiler also accepts .nc files.
+
+What you need
+-------------
+- A computer running 64-bit Linux or Windows.
+- NASM, to assemble the Nano compiler from its source.
+- On Linux, the system linker (ld). On Windows, the Microsoft linker (link.exe)
+  from a Visual Studio or Build Tools developer command prompt.
+
+There is not an installer or prebuilt compiler documented in this repository.
+The build tutorial below walks you through building it from the included source.
+
+A friendly first goal
+---------------------
+Start by opening example_script.n in a text editor. Read the comments, make a
+small change, and ask Nano to compile it. By default, Nano writes a .nasm file
+next to the source file; the compiler's -r option runs a program directly.
+
+Take your time, experiment, and keep a copy of the original examples. If the
+compiler reports an error, it includes a source line number to help you find it.

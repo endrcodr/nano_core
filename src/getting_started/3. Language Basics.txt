@@ -1,0 +1,87 @@
+NANO LANGUAGE BASICS — QUICK REFERENCE
+======================================
+
+This page is a companion to example_script.n. It describes the core patterns
+used in the beginner example. Nano is still evolving, so prefer the syntax in
+the examples and the compiler under src/main over old tutorials you may find.
+
+Comments and readable code
+--------------------------
+Use # for a comment. A comment is for people reading the source; Nano ignores
+it. Keep comments close to the code they explain, and use descriptive variable
+names. Blank lines are helpful too.
+
+   # This is a comment explaining the next line.
+   var num apples = 3
+
+Variables and types
+-------------------
+A declaration starts with var, then a type, then a name. An initial value is
+optional for typed variables.
+
+   var num apples = 3
+   var str label = "fruit"
+   var lstr welcome = "Welcome to Nano!"
+
+- num stores a number. An uninitialized num starts at 0.
+- str stores short text (up to 8 characters).
+- lstr stores longer text (up to 4096 bytes).
+- tvar declares a temporary variable in the current script or function. It uses
+  the same types and may also have an initial value.
+
+Names are case-sensitive. Give each variable a clear, distinct name and declare
+it before using it.
+
+Arithmetic and updating a value
+-------------------------------
+Numbers support +, -, *, /, and %. Use parentheses to make an expression easy
+to read. You can assign a new value with =, or update a number with += and -=.
+
+   var num price = 12
+   var num quantity = 2
+   var num total = price * quantity
+   total += 1
+
+Conditions and blocks
+---------------------
+An if / elif / else chain chooses which indented block to run. Comparisons
+include ==, !=, <, >, <=, and >=. Indentation marks the body of each block, so
+keep it consistent (four spaces is a friendly convention).
+
+   if total >= 20:
+       total -= 1
+   elif total == 19:
+       total += 1
+   else:
+       total = 0
+
+The condition belongs on the same line as if, elif, or while; the colon opens
+the block. A branch body must be indented farther than its heading.
+
+Text values and comments
+------------------------
+Put text in matching single or double quotes. Use lstr when text may be longer
+than eight characters. A # inside a quoted string is text, not a comment.
+
+Lists and functions
+-------------------
+These are useful next steps after the beginner script:
+
+- Declare a number list with `list num scores`, then add items with
+  `list.scores.append 10`. Lists also support insert, remove, clear, sort, and
+  length operations. The advanced script includes a complete example.
+- Define a function with `def name (typed parameters) return_type:`. Use `ret`
+  to return a value, then call it as `name(arguments)`. See
+  advanced_mechanics.n for a small example.
+
+A few helpful reminders
+-----------------------
+- The compiler reads one statement at a time; use one declaration or block
+  heading per line.
+- Nano is not simply Python with a different name. Use Nano's own syntax.
+- A successful compilation writes .nasm by default. The -r option runs the
+  compiled program in memory; see "2. Build, Install, and Use Nano.txt".
+- More advanced features, including bit strings (bin), lists, functions, file
+  access (fs.), and memory access (mem.), belong in the separate advanced
+  example. Be especially careful with [mem-mode ADVANCED]: it uses unchecked
+  real addresses and is not suitable for a first experiment.

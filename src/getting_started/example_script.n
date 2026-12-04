@@ -1,34 +1,47 @@
-# \    /  |--- |     /--\  /--\   |\    /| |---- ||
-#  | | |  |--  |     |     |  |   | \  / | |---  ||
-#  \/ \/  |--- |___  \__/  \__/   |  \/  | |---- ()
+# Nano basics: variables, arithmetic, and decisions
+# --------------------------------------------------
+# Welcome! This is a working starter script, not a puzzle. Read each section,
+# then change a value and compile it to see how Nano handles your changes.
+# For build and run commands, see "2. Build, Install, and Use Nano.txt".
 
-# Welcome to Nano. Nano is a human-readable coding language built on Python. It is designed to be easy to learn and use, and it is also designed to be efficient and fast.
-# To start: Install the Nano extension (VS Code only) and correct the lines below:
+# 1. Variables
+# `num` is for numbers. You can give a variable a value as you declare it.
+var num apples = 3
+var num oranges = 2
 
-var int 'x' == 'hi'
-var int y = 15 * x
-var str z = noquotes
-var srt w = 'why is this not closed?
-var str v = 'hello# friendly greeting #!'
-var str u = 'this sentence is very long and it will not fit in a normal string variable'
+# `str` is short text (up to 8 characters); `lstr` is for longer text.
+var str fruit = "apples"
+var lstr greeting = "Welcome to Nano!"
 
-# Great job! Now, fix the syntax error in the following if/elif/else statement:
+# 2. Arithmetic
+# Nano supports the familiar number operators +, -, *, /, and %.
+var num fruit_total = apples + oranges
+var num fruit_boxes = fruit_total * 2
 
-if x == 1234567:
-    # Fires as long as x is currently 1234567
-elif y >= 12345:
-    # Elif logic, fires if y is greater than or equal to 12,345, as long as x is not equal to 1,234,567.
+# Update an existing number with += or -=.
+fruit_boxes += 1
+fruit_boxes -= 1
+
+# 3. Decisions
+# Conditions use comparisons such as ==, !=, <, >, <=, and >=.
+# The indented lines belong to the branch above them.
+if fruit_total >= 5:
+    fruit_total += 1
+elif fruit_total == 4:
+    fruit_total += 2
 else:
-    # Else logic, fires whenever the above if and elif requirements are not met.
+    fruit_total = 0
 
-# Logic is next: It's important to remember that, unlike languages like Python, boolean values cannot be nested (e.g. x = 1 or y = 2) in if functions and therefore require logic to be completed in steps using the bool function.
+# 4. Temporary variables
+# tvar has the same typed declaration style as var. It marks a temporary name
+# in Nano's variable table for the current script or function.
+tvar num practice_score = fruit_total
+practice_score += 1
 
-bool x == 14 or x == 13 # Outputs 1 if x is either 13 or 14. Otherwise it outputs 0. The output is a variable called 'bool.out', or simply '.out' in other bool functions.
-bool .out and y == 2 # Outputs 1 if bool.out (defined in the previous function, translatable to "x is either 13 or 14") is true (or 1), and y is equal to 2.
-bool .out xor n >= 17 # Outputs 1 to bool.out if bool.out is 1 (which would mean that x is 13 or 14 and y is 2) or n is greater than or equal to 17, but not if both conditions are true.
-bool .out nand not n < 18 # Outputs  to bool.out only if bool.out is 1 and n is not less than (or greater than or equal to) 18.
-# The final result of this is only 1 (aka True) if:
-# - x is 13 or 14
-# - y is 2
-# - n is less than 18 but greater than or equal to 17
-# Or if any one of the outputs is false, except the last one.
+# Try these friendly exercises:
+# - Change the starting number of apples and oranges.
+# - Change the arithmetic to subtract instead of add.
+# - Change the comparisons and observe which branch is compiled.
+# Then compile with -r to run this script, or compile normally to create a
+# .nasm file. This short example focuses on the language basics; it does not
+# rely on input or output statements.
