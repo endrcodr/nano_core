@@ -25,8 +25,10 @@ section .bss
     p3_depth    resd 1
     p3_blk      resb P3_BLK_MAX * 16    ; +0 chain, +4 k, +8 kind (1 if, 2 else, 3 loop, 4 def)
     p3_cur      resb 64         ; stand-in for the old compiler's function record (name pointer, length) while a def is written
+    p3_cp       resd FNT_MAX * 8    ; def -> the symbols of its parameters
     p3_forvar   resd 1              ; the symbol of the for loop being written
     p3_frec     resb 256        ; stand-in for the callee's record: +16 id, +20 parameters, +32 + 16 * i parameter names
+    p3_active   resb 1              ; 1 while Phase 3 writes (the old label writer then asks the new symbol table)
     p3_names    resb 8          ; names declared at top level (the summary line)
 section .text
 
@@ -131,11 +133,28 @@ p3_scan:
     je   .def
     cmp  eax, OP_ARG
     je   p3_bail                ; an ARG is only legal right behind its CALL
+    cmp  eax, OP_TLEN
+    je   .tlen
+    cmp  eax, OP_TIDX
+    je   .tlen
+    cmp  eax, OP_TSET
+    je   .tsetuse
     cmp  eax, OP_COUNT
     jae  p3_bail
 .other:
     inc  r12d
     jmp  .rec
+.tlen:                         ; a temporary holding text.length or text[i]
+    mov  rax, [rbx + 8]
+    mov  edx, r12d
+    call p3_define
+    mov  rax, [rbx + 24]
+    call p3_use
+    jmp  .other
+.tsetuse:
+    mov  rax, [rbx + 16]
+    call p3_use
+    jmp  .other
 .move:
     mov  rax, [rbx + 8]
     mov  edx, r12d
@@ -171,15 +190,11 @@ p3_scan:
     mov  rax, [rbx + 24]
     call p3_use
     jmp  .other
-.cond:                          ; the operands of a condition are variables and numbers only
+.cond:                          ; the operands of a condition: variables, numbers, text literals, and temporaries holding text.length / text[i]
     mov  rax, [rbx + 16]
-    shr  rax, 56
-    cmp  eax, KIND_TEMP
-    je   p3_bail
+    call p3_use
     mov  rax, [rbx + 24]
-    shr  rax, 56
-    cmp  eax, KIND_TEMP
-    je   p3_bail
+    call p3_use
     jmp  .other
 .ret:
     test byte [rbx + 3], 1
@@ -283,6 +298,8 @@ p3_atom:
     je   .imm
     cmp  eax, KIND_VAR
     je   .var
+    cmp  eax, KIND_STR
+    je   .str
     cmp  eax, KIND_TEMP
     jne  p3_bail
     mov  rax, rbx               ; a temporary: write its record here
@@ -299,6 +316,10 @@ p3_atom:
     je   .t_move
     cmp  eax, OP_CALL
     je   .t_call
+    cmp  eax, OP_TLEN
+    je   .t_tlen
+    cmp  eax, OP_TIDX
+    je   .t_tidx
     cmp  eax, OP_ADD
     jb   p3_bail
     cmp  eax, OP_MOD
@@ -337,6 +358,35 @@ p3_atom:
 .t_move:
     mov  rax, [rbx + 16]
     call p3_atom
+    jmp  .out
+.t_tidx:                        ; text[i]
+    mov  rdx, rbx
+    call p3_tidx
+    jmp  .out
+.str:                           ; a text literal in a comparison: its characters packed into a number
+    mov  rax, rbx
+    call p3_litget
+    cmp  qword [vd_lit_len], 8
+    ja   p3_bail
+    call pack_str_lit
+    mov  [cmp_imm], rax
+    call write_mov_rax_imm
+    jmp  .out
+.t_tlen:                        ; text.length
+    mov  rax, [rbx + 16]
+    call p3_symname
+    mov  [expr_name], rdx
+    mov  [expr_len], r8
+    mov  rax, [rbx + 16]
+    call p3_symtype
+    mov  ecx, EX_STR_LEN
+    cmp  eax, 1
+    je   .tl1
+    mov  ecx, EX_LSTR_LEN
+.tl1:
+    mov  [expr_kind], cl
+    mov  byte [expr_type], 0
+    call write_expr
     jmp  .out
 .t_call:
     mov  rax, rbx
@@ -393,6 +443,13 @@ p3_call:
     lea  r8, [p3_frec]
     mov  [r8 + 16], ebx
     mov  [r8 + 20], r12b
+    lea  eax, [ebx - 1]
+    imul eax, eax, FNT_SIZE
+    lea  rdx, [fl_fnt]
+    movzx eax, byte [rdx + rax + 17]
+    mov  [r8 + 30], al          ; a class: its parameters are global, the call does not name them @id
+    test eax, eax
+    jnz  .cls
     xor  ecx, ecx               ; symbol
     xor  edx, edx               ; parameters found
     lea  r9, [fl_syms]
@@ -415,6 +472,30 @@ p3_call:
     add  r9, SYM_SIZE
     inc  ecx
     jmp  .sym
+.cls:                           ; the parameters of a class: from the table the DEF filled
+    xor  edx, edx
+.cl:
+    cmp  edx, r12d
+    jae  .named
+    lea  eax, [ebx - 1]
+    shl  eax, 3
+    add  eax, edx
+    lea  r9, [p3_cp]
+    mov  ecx, [r9 + rax*4]
+    cmp  ecx, [fl_nsym]
+    jae  p3_bail
+    imul ecx, ecx, SYM_SIZE
+    lea  r9, [fl_syms]
+    add  r9, rcx
+    mov  rax, [r9]
+    mov  r10d, [r9 + 8]
+    mov  r11d, edx
+    shl  r11d, 4
+    add  r11, r8
+    mov  [r11 + 32], rax
+    mov  [r11 + 40], r10
+    inc  edx
+    jmp  .cl
 .named:
     mov  [w_site], r13d
     mov  [w_fn], r8
@@ -622,6 +703,12 @@ p3_run:
     je   .for
     cmp  eax, OP_ENDFOR
     je   .endfor
+    cmp  eax, OP_TSET
+    je   .tset
+    cmp  eax, OP_TLEN
+    je   .next                  ; written where its temporary is used
+    cmp  eax, OP_TIDX
+    je   .next
     jmp  p3_bail                ; (OP_PARAM is consumed by its DEF, OP_ARG by its CALL)
 
 .next:
@@ -637,6 +724,8 @@ p3_run:
 
 ; var x [= value]
 .decl:
+    cmp  byte [rbx + 2], 0
+    jne  .tdecl                 ; a text variable
     test byte [rbx + 3], P3_MOD_NOINIT
     jnz  .decl_plain
     cmp  word [rbx + 32], OP_MOVE       ; the initial value: the MOVE behind it
@@ -650,6 +739,10 @@ p3_run:
     shr  rax, 56
     cmp  eax, KIND_TEMP
     jne  .decl_first
+    mov  rax, [rbx + 32 + 16]
+    call p3_tempop
+    cmp  eax, OP_TLEN
+    je   .decl_first            ; var num n = text.length: the old compiler declares first, then loads the length
 .decl_expr:
     mov  rax, [rbx + 32 + 16]           ; an expression: its code comes before the declaration
     call p3_atom
@@ -668,12 +761,7 @@ p3_run:
     jmp  .rec
 .decl_plain:
     call p3_declare
-    mov  rax, [rbx + 8]         ; a local starts from 0 on every call, a global is 0 already
-    mov  rcx, 0x00FFFFFFFFFFFFFF
-    and  rax, rcx
-    imul rax, rax, SYM_SIZE
-    lea  rdx, [fl_syms]
-    cmp  dword [rdx + rax + 12], 0
+    cmp  dword [cur_fn_id], 0   ; in a def or a class: a variable starts from 0 on every call; at top level it is 0 already
     je   .next
     EMIT s_mov_rax
     xor  eax, eax
@@ -683,6 +771,131 @@ p3_run:
     mov  rax, [rbx + 8]
     call p3_label
     EMIT s_store_b
+    jmp  .next
+
+; var str|lstr x [= 'literal']: the old compiler's own writer
+.tdecl:
+    mov  rax, [rbx + 8]
+    call p3_symname
+    mov  [vd_name], rdx
+    mov  [vd_len], r8
+    movzx eax, byte [rbx + 2]
+    mov  [vd_type], al
+    mov  byte [vd_init_kind], 0
+    mov  byte [vd_has_init], 0
+    mov  qword [vd_value], 0
+    cmp  eax, 1
+    jne  .td1
+    mov  qword [vd_value], 0x30
+.td1:
+    lea  rax, [zero_char]
+    mov  [vd_lit_ptr], rax
+    mov  qword [vd_lit_len], 1
+    test byte [rbx + 3], P3_MOD_NOINIT
+    jnz  .td2
+    cmp  word [rbx + 32], OP_MOVE
+    jne  p3_bail
+    mov  rax, [rbx + 32 + 8]
+    cmp  rax, [rbx + 8]
+    jne  p3_bail
+    mov  rax, [rbx + 32 + 16]
+    call p3_litget              ; -> vd_lit_ptr / vd_lit_len
+    mov  byte [vd_has_init], 1
+    cmp  byte [vd_type], 1
+    jne  .td2
+    call pack_str_lit
+    mov  [vd_value], rax
+.td2:
+    push rbx
+    push r12
+    call write_var
+    pop  r12
+    pop  rbx
+    test byte [rbx + 3], P3_MOD_NOINIT
+    jnz  .next
+    add  r12d, 2
+    jmp  .rec
+
+; text = 'literal' | other_text   /   text += ...
+.tset:
+    mov  rax, [rbx + 8]
+    call p3_symname
+    mov  [st_name], rdx
+    mov  [st_len], r8
+    mov  eax, [rbx + 8]
+    imul eax, eax, SYM_SIZE
+    lea  rcx, [fl_syms]
+    movzx eax, byte [rcx + rax + 17]
+    mov  [st_type], al
+    movzx eax, byte [rbx + 3]
+    and  eax, 1
+    mov  [as_kind], al
+    mov  rax, [rbx + 16]
+    mov  rcx, rax
+    shr  rcx, 56
+    cmp  ecx, KIND_STR
+    je   .ts_lit
+    cmp  ecx, KIND_TEMP
+    je   .ts_idx
+    cmp  ecx, KIND_VAR
+    jne  p3_bail
+    call p3_symname
+    mov  [expr_name], rdx
+    mov  [expr_len], r8
+    mov  rax, [rbx + 16]
+    mov  ecx, 0x00FFFFFF
+    and  eax, ecx
+    imul eax, eax, SYM_SIZE
+    lea rcx, [fl_syms]
+    movzx eax, byte [rcx + rax + 17]
+    mov  [expr_type], al
+    mov  [ex_type], al
+    mov  byte [expr_kind], EX_COPY
+    push rbx
+    push r12
+    call write_expr
+    jmp  .ts_go
+.ts_idx:                        ; text[i]: the temporary's record
+    mov  rcx, 0x00FFFFFFFFFFFFFF
+    and  rax, rcx
+    cmp  rax, FL_MAX
+    jae  p3_bail
+    lea  rdx, [p3_tdef]
+    mov  eax, [rdx + rax*4]
+    test eax, eax
+    jz   p3_bail
+    dec  eax
+    shl  rax, 5
+    lea  rdx, [fl_buf]
+    add  rdx, rax
+    cmp  word [rdx], OP_TIDX
+    jne  p3_bail
+    push rbx
+    push r12
+    call p3_tidx
+    jmp  .ts_go
+.ts_lit:
+    call p3_litget
+    cmp  qword [vd_lit_len], 8
+    ja   .ts_long
+    call pack_str_lit
+    mov  [cmp_imm], rax
+    mov  byte [ex_type], 1
+    push rbx
+    push r12
+    call write_mov_rax_imm
+    jmp  .ts_go
+.ts_long:
+    cmp  byte [st_type], 1
+    je   p3_bail                ; a long literal does not fit a str: the old compiler reports it
+    mov  byte [ex_type], 2
+    push rbx
+    push r12
+    call write_lit_lstr
+.ts_go:
+    call write_assign
+    pop  r12
+    pop  rbx
     jmp  .next
 
 ; x = value   (a MOVE into a temporary is written where the temporary is used)
@@ -850,7 +1063,10 @@ p3_run:
     mov  eax, [rdx + 8]
     mov  [r8 + 8], rax
     mov  qword [cur_fn], r8
-    mov  byte [cur_class], 0
+    movzx eax, byte [rbx + 3]
+    shr  eax, 1
+    and  eax, 1                 ; DEF mods bit 1: a class
+    mov  [cur_class], al
     call write_def_begin
     mov  r13, [rbx + 16]        ; parameters: the PARAM records behind the DEF
     xor  r14d, r14d
@@ -862,6 +1078,14 @@ p3_run:
     cmp  word [rbx + rax], OP_PARAM
     jne  p3_bail
     mov  rax, [rbx + rax + 8]
+    mov  rcx, 0x00FFFFFFFFFFFFFF
+    and  rcx, rax
+    mov  edx, [cur_fn_id]
+    dec  edx
+    shl  edx, 3
+    add  edx, r14d
+    lea  r9, [p3_cp]
+    mov  [r9 + rdx*4], ecx      ; the symbol of this parameter (a class's are global, so a call finds them here)
     push rax
     EMIT s_sec_bss
     pop  rax
@@ -883,6 +1107,7 @@ p3_run:
     cmp  dword [r8 + 8], 4
     jne  p3_bail
     call write_def_end
+    mov  byte [cur_class], 0
     mov  qword [cur_fn], 0
     mov  dword [cur_fn_id], 0
     dec  dword [p3_depth]
@@ -918,6 +1143,138 @@ p3_run:
     xor  eax, eax
     jmp  p3_leave
 
+; RAX = a VAR operand: RDX = the name of its symbol, R8 = its length
+p3_symname:
+    mov  ecx, 0x00FFFFFF
+    and  eax, ecx
+    cmp  eax, [fl_nsym]
+    jae  p3_bail
+    imul eax, eax, SYM_SIZE
+    lea  rdx, [fl_syms]
+    add  rdx, rax
+    mov  r8d, [rdx + 8]
+    mov  rdx, [rdx]
+    ret
+
+; RAX = a TEMP operand: EAX = the op of the record that defines it (0 if none)
+p3_tempop:
+    mov  rcx, 0x00FFFFFFFFFFFFFF
+    and  rax, rcx
+    cmp  rax, FL_MAX
+    jae  .no
+    lea  rdx, [p3_tdef]
+    mov  eax, [rdx + rax*4]
+    test eax, eax
+    jz   .no
+    dec  eax
+    shl  rax, 5
+    lea  rdx, [fl_buf]
+    movzx eax, word [rdx + rax]
+    ret
+.no:
+    xor  eax, eax
+    ret
+
+; RDX = a TIDX record: the code that leaves the character in rax
+p3_tidx:
+    push rdx
+    mov  rax, [rdx + 16]
+    call p3_symname
+    mov  [expr_name], rdx
+    mov  [expr_len], r8
+    mov  rdx, [rsp]
+    mov  rax, [rdx + 16]
+    call p3_symtype
+    mov  ecx, EX_STR_IDX
+    cmp  eax, 1
+    je   .ti1
+    mov  ecx, EX_LSTR_IDX
+.ti1:
+    mov  [expr_kind], cl
+    mov  byte [expr_type], 1
+    mov  byte [ex_type], 1
+    pop  rdx
+    mov  rax, [rdx + 24]        ; the index: a number or a number variable
+    mov  rcx, rax
+    shr  rcx, 56
+    cmp  ecx, KIND_IMM
+    je   .ti_imm
+    cmp  ecx, KIND_VAR
+    jne  p3_bail
+    call p3_symname
+    mov  [opd_name], rdx
+    mov  [opd_len], r8
+    mov  byte [opd_kind], 1
+    jmp  .ti_go
+.ti_imm:
+    shl  rax, 8
+    sar  rax, 8
+    mov  [opd_imm], rax
+    mov  byte [opd_kind], 0
+.ti_go:
+    jmp  write_expr
+
+; RAX = a VAR operand: EAX = the type of its symbol (0 num, 1 str, 2 lstr)
+p3_symtype:
+    mov  ecx, 0x00FFFFFF
+    and  eax, ecx
+    imul eax, eax, SYM_SIZE
+    lea  rcx, [fl_syms]
+    movzx eax, byte [rcx + rax + 17]
+    ret
+
+; RAX = a KIND_STR operand: vd_lit_ptr / vd_lit_len = the literal
+p3_litget:
+    mov  ecx, 0x00FFFFFF
+    and  eax, ecx
+    cmp  eax, [p1_nlits]
+    jae  p3_bail
+    shl  eax, 4
+    lea  rdx, [fl_lits]
+    add  rdx, rax
+    mov  rax, [rdx]
+    mov  [vd_lit_ptr], rax
+    mov  rax, [rdx + 8]
+    mov  [vd_lit_len], rax
+    ret
+
+; EAX = 1 when the current def owns a variable named [lbl_ptr] / [lbl_len]  (used by the old label writer while Phase 3 writes)
+p3_isown:
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    xor  r9d, r9d
+.l: cmp  r9d, [fl_nsym]
+    jae  .no
+    imul r8d, r9d, SYM_SIZE
+    lea  rdx, [fl_syms]
+    add  rdx, r8
+    inc  r9d
+    mov  eax, [cur_fn_id]
+    cmp  [rdx + 12], eax
+    jne  .l
+    mov  rcx, [lbl_len]
+    cmp  [rdx + 8], ecx
+    jne  .l
+    mov  rsi, [rdx]
+    mov  rdi, [lbl_ptr]
+    repe cmpsb
+    jne  .l
+    mov  eax, 1
+    jmp  .r
+.no:
+    xor  eax, eax
+.r: pop  r9
+    pop  r8
+    pop  rdi
+    pop  rsi
+    pop  rdx
+    pop  rcx
+    ret
+
 ; the declaration of the variable in RBX's DECL record: a slot in .bss
 p3_declare:
     EMIT s_sec_bss
@@ -952,26 +1309,17 @@ compile:
     jnz  .old
     cmp  byte [p2_off], 0       ; Phase 2: optimize the flags
     jne  .nop2
-    xor  ecx, ecx               ; (not for a program with a for loop: Phase 2 does not know that a for changes its variable)
-.hasfor:
-    cmp  ecx, [fl_n]
-    jae  .p2go
-    mov  eax, ecx
-    shl  eax, 5
-    lea  rdx, [fl_buf]
-    cmp  word [rdx + rax], OP_FOR
-    je   .nop2
-    inc  ecx
-    jmp  .hasfor
-.p2go:
     call p2_run
 .nop2:
     mov  byte [mem_raw], 0
     mov  byte [mem_used], 0
     mov  byte [mem_sized], 0
     mov  dword [mem_size], 0x100000
+    mov  dword [lit_ctr], 0
+    mov  byte [p3_active], 1
     call out_begin
     call p3_run
+    mov  byte [p3_active], 0
     test eax, eax
     jnz  .old
     call print_start
@@ -983,6 +1331,8 @@ compile:
     cmp  ecx, [fl_nsym]
     jae  .counted
     cmp  dword [r8 + 12], 0
+    jne  .nn
+    cmp  byte [r8 + 16], 0      ; (a tvar is dropped by the old compiler before the summary)
     jne  .nn
     inc  edx
 .nn:
@@ -1009,6 +1359,8 @@ compile:
     pop  rbx
     ret
 .old:
+    mov  byte [p3_active], 0
+    mov  dword [lit_ctr], 0
     add  rsp, 32
     pop  r15
     pop  r14

@@ -12,9 +12,9 @@ default rel
 
 FL_MAX      equ 262144          ; records
 SYM_MAX     equ 4096
-SYM_SIZE    equ 32              ; +0 name ptr, +8 name len (dword), +12 owner (0 global, else function index + 1)
+SYM_SIZE    equ 32              ; +0 name ptr, +8 name len (dword), +12 owner (0 global, else function index + 1), +16 1 = a tvar, +17 type (0 num, 1 str, 2 lstr)
 FNT_MAX     equ 64
-FNT_SIZE    equ 48              ; +0 name ptr, +8 len (dword), +12 params (dword), +16 return type (byte)
+FNT_SIZE    equ 48              ; +0 name ptr, +8 len (dword), +12 params (dword), +16 return type (byte), +17 1 = a class
 P1_BLK_MAX  equ 32
 P1_BLK_SIZE equ 16              ; +0 header indent (dword), +4 body indent (dword, -1 = not seen), +8 kind (dword)
 
@@ -24,6 +24,8 @@ KIND_VAR    equ 1
 KIND_TEMP   equ 2
 KIND_IMM    equ 3
 KIND_FUNC   equ 4
+KIND_STR    equ 5               ; a text literal: value = its number in fl_lits (+0 pointer into the source, +8 length)
+FL_LITS     equ 4096
 
 ; ops
 OP_NOP      equ 0
@@ -50,7 +52,10 @@ OP_ARG      equ 20              ; a = value
 OP_MEMSIZE  equ 21              ; a = IMM: mem.size N (the arena has N bytes)
 OP_FOR      equ 22              ; a = VAR (the loop variable), b = VAR / IMM (the target): for v = target:
 OP_ENDFOR   equ 23
-OP_COUNT    equ 24
+OP_TSET     equ 24              ; a = VAR (a text variable), b = VAR / STR (text), mods bit 0 = += : text assignment
+OP_TLEN     equ 25              ; a = TEMP, b = VAR (a text variable): its length (s.length)
+OP_TIDX     equ 26              ; a = TEMP, b = VAR (a text variable), c = VAR / IMM (a number): the character s[c], a str
+OP_COUNT    equ 27
 FNT_BUILTIN equ 60              ; the last 4 slots of the function table stand in for the built-ins: 63 = mem.get, 62 = mem.set
 FN_MEMGET   equ 63
 FN_MEMSET   equ 62
@@ -83,6 +88,7 @@ BLK_P_FOR   equ 5
 section .data
 STR p1_k_mem,   "mem"
 STR p1_k_get,   "get"
+STR p1_k_length, "length"
 STR p1_k_set,   "set"
 STR p1_k_size,  "size"
 STR p1_k_clear, "clear"
@@ -91,7 +97,11 @@ STR p1_s_memclear, "mem.clear"
 STR p1_s_memcopy, "mem.copy"
 STR p1_s_memget, "mem.get"
 STR p1_s_memset, "mem.set"
+STR p1_k_private, "private"
+STR p1_k_str,   "str"
+STR p1_k_lstr,  "lstr"
 STR p1_k_var,   "var"
+STR p1_k_tvar,  "tvar"
 STR p1_k_if,    "if"
 STR p1_k_elif,  "elif"
 STR p1_k_else,  "else"
@@ -99,6 +109,8 @@ STR p1_k_for,   "for"
 STR p1_k_while, "while"
 STR p1_k_until, "until"
 STR p1_k_def,   "def"
+STR p1_k_class, "class"
+STR p1_k_call,  "call"
 STR p1_k_ret,   "ret"
 STR p1_k_num,   "num"
 STR p1_k_int,   "int"
@@ -106,7 +118,7 @@ section .bss
     p1_defrec resd 1
 section .text
 section .data
-STR fl_opnames, `NOP     DECL    MOVE    ADD     SUB     MUL     DIV     MOD     IF      ELIF    ELSE    ENDIF   WHILE   UNTIL   ENDLOOP DEF     PARAM   ENDDEF  RET     CALL    ARG     MEMSIZE FOR     ENDFOR  `
+STR fl_opnames, `NOP     DECL    MOVE    ADD     SUB     MUL     DIV     MOD     IF      ELIF    ELSE    ENDIF   WHILE   UNTIL   ENDLOOP DEF     PARAM   ENDDEF  RET     CALL    ARG     MEMSIZE FOR     ENDFOR  TSET    TLEN    TIDX    `
 STR fl_cmpnames, `nz eq ne lt gt le ge `
 STR fl_s_not,   `not `
 STR fl_s_t,     `t`
@@ -184,6 +196,13 @@ section .bss
     p1_asp      resq 1
     p1_stage    resq 64
     p1_stmtcall resb 1
+    p1_ctype    resb 1          ; the type of the operand p1_cond_operand just read: 0 num, 1 str
+    p1_ltype    resb 1
+    p1_decltype resb 1          ; the type of the variable being declared: 0 num, 1 str, 2 lstr
+    p1_nlits    resd 1
+    fl_lits     resq FL_LITS * 2
+    p1_tvar     resb 1          ; the declaration being read is a tvar
+    p1_classmode resb 1         ; 1 from a class header to its end: the names declared are global
     fd_buf      resb 4194304
     fd_len      resq 1
     fd_num      resb 32
@@ -221,6 +240,142 @@ p1_emit:
     mov  [rdi + 16], r8
     mov  [rdi + 24], r9
     inc  dword [fl_n]
+    ret
+
+%macro P1_IS 1                  ; the word just read is the text %1 ?  EAX = 1 / 0
+    lea  rsi, [%1]
+    mov  ecx, %1_len
+    call p1_wordis
+    test eax, eax
+%endmacro
+
+; text.length: in: EDX = the symbol of the text variable, R12 at the '.'.  out: RAX = a temporary holding the length
+p1_tlen:
+    cmp  byte [p1_hascall], 0
+    jne  p1_bail
+    push rdx
+    inc  r12
+    call p1_word
+    test eax, eax
+    jz   p1_bail
+    P1_IS p1_k_length
+    jz   p1_bail
+    call p1_newtemp
+    pop  rcx
+    push rax
+    mov  eax, KIND_VAR
+    mov  edx, ecx
+    call p1_mkop
+    mov  r8, rax
+    pop  rdx
+    mov  eax, OP_TLEN
+    xor  r9d, r9d
+    xor  r10d, r10d
+    push rdx
+    call p1_emit
+    pop  rax
+    ret
+
+; text[index]: in: EDX = the symbol of the text variable, R12 at the '['.  out: RAX = a temporary holding the character (a str)
+p1_tidx:
+    push rdx
+    inc  r12
+    call p1_blanks
+    cmp  r12, r13
+    jae  p1_bail
+    movzx eax, byte [r12]
+    cmp  al, '-'
+    je   .n
+    sub  eax, '0'
+    cmp  eax, 9
+    jbe  .n
+    call p1_word
+    test eax, eax
+    jz   p1_bail
+    call p1_findvar
+    test eax, eax
+    jz   p1_bail
+    dec  eax
+    mov  edx, eax
+    imul r8d, edx, SYM_SIZE
+    lea  r9, [fl_syms]
+    cmp  byte [r9 + r8 + 17], 0
+    jne  p1_bail
+    mov  eax, KIND_VAR
+    call p1_mkop
+    jmp  .g
+.n: call p1_number
+    mov  rax, 0x0080000000000000
+    cmp  rdx, rax
+    jge  p1_bail
+    neg  rax
+    cmp  rdx, rax
+    jl   p1_bail
+    mov  eax, KIND_IMM
+    call p1_mkop
+.g: push rax                    ; the index
+    call p1_blanks
+    cmp  r12, r13
+    jae  p1_bail
+    cmp  byte [r12], ']'
+    jne  p1_bail
+    inc  r12
+    call p1_newtemp
+    pop  r9                     ; c = the index
+    pop  rcx                    ; the symbol
+    push rax
+    push r9
+    mov  eax, KIND_VAR
+    mov  edx, ecx
+    call p1_mkop
+    mov  r8, rax
+    pop  r9
+    pop  rdx                    ; a = the temporary
+    mov  eax, OP_TIDX
+    xor  r10d, r10d
+    push rdx
+    call p1_emit
+    pop  rax
+    ret
+
+; a text literal at R12 ('...' or "..." on one line, no escapes): out: RAX = the operand (KIND_STR), RCX = its length
+p1_literal:
+    cmp  r12, r13
+    jae  p1_bail
+    mov  al, [r12]
+    cmp  al, "'"
+    je   .o
+    cmp  al, '"'
+    jne  p1_bail
+.o: inc  r12
+    mov  rdx, r12
+.s: cmp  r12, r13
+    jae  p1_bail
+    cmp  byte [r12], 10
+    je   p1_bail
+    cmp  [r12], al
+    je   .c
+    inc  r12
+    jmp  .s
+.c: mov  rcx, r12
+    sub  rcx, rdx
+    inc  r12
+    cmp  rcx, LSTR_MAX
+    ja   p1_bail
+    mov  eax, [p1_nlits]
+    cmp  eax, FL_LITS
+    jae  p1_bail
+    shl  rax, 4
+    lea  rdi, [fl_lits]
+    add  rdi, rax
+    mov  [rdi], rdx
+    mov  [rdi + 8], rcx
+    mov  edx, [p1_nlits]
+    inc  dword [p1_nlits]
+    push rcx
+    mov  eax, KIND_STR
+    call p1_mkop
+    pop  rcx
     ret
 
 ; a new temporary: RAX = its operand
@@ -309,12 +464,6 @@ p1_wordis:
 .n: xor  eax, eax
     ret
 
-%macro P1_IS 1                  ; the word just read is the text %1 ?  EAX = 1 / 0
-    lea  rsi, [%1]
-    mov  ecx, %1_len
-    call p1_wordis
-    test eax, eax
-%endmacro
 
 ; end of the statement: only blanks, then the end of the line or a # comment
 p1_end:
@@ -467,7 +616,16 @@ p1_declare:
     mov  rax, [p1_wlen]
     mov  [rdi + 8], eax
     mov  eax, [p1_curfn]
+    cmp  byte [p1_classmode], 0
+    je   .scope
+    xor  eax, eax               ; the names of a class are global
+.scope:
     mov  [rdi + 12], eax
+    mov  al, [p1_tvar]
+    mov  [rdi + 16], al
+    mov  byte [p1_tvar], 0
+    mov  al, [p1_decltype]
+    mov  [rdi + 17], al
     mov  edx, [fl_nsym]
     inc  dword [fl_nsym]
     mov  eax, KIND_VAR
@@ -566,6 +724,8 @@ p1_atom:
     je   .call
     cmp  al, '.'
     je   .dot
+    P1_IS p1_k_call
+    jnz  .callname
     cmp  al, '['
     je   p1_bail
 .var:
@@ -574,6 +734,10 @@ p1_atom:
     jz   p1_bail
     dec  eax
     mov  edx, eax
+    imul r8d, edx, SYM_SIZE
+    lea  r9, [fl_syms]
+    cmp  byte [r9 + r8 + 17], 0
+    jne  p1_bail                ; text is not a number
     mov  eax, KIND_VAR
     call p1_mkop
     cmp  byte [p1_hascall], 0
@@ -590,7 +754,41 @@ p1_atom:
     pop  rax
 .out:
     ret
-.dot:                           ; only mem.get(...)
+.dot:                           ; text.length, or mem.get(...)
+    call p1_findvar
+    test eax, eax
+    jz   .dotmem
+    dec  eax
+    imul r8d, eax, SYM_SIZE
+    lea  r9, [fl_syms]
+    cmp  byte [r9 + r8 + 17], 0
+    je   .dotmem
+    cmp  byte [p1_hascall], 0
+    jne  p1_bail
+    push rax                    ; the symbol
+    inc  r12
+    call p1_word
+    test eax, eax
+    jz   p1_bail
+    P1_IS p1_k_length
+    jz   p1_bail
+    call p1_newtemp
+    mov  rdx, rax
+    pop  rcx
+    push rdx
+    mov  eax, KIND_VAR
+    mov  edx, ecx
+    call p1_mkop
+    mov  r8, rax
+    pop  rdx
+    mov  eax, OP_TLEN
+    xor  r9d, r9d
+    xor  r10d, r10d
+    push rdx
+    call p1_emit
+    pop  rax
+    ret
+.dotmem:
     P1_IS p1_k_mem
     jz   p1_bail
     inc  r12
@@ -616,11 +814,33 @@ p1_atom:
     jl   p1_bail
     mov  eax, KIND_IMM
     jmp  p1_mkop
+.callname:                      ; call NAME(args): runs a class
+    call p1_blanks
+    call p1_word
+    test eax, eax
+    jz   p1_bail
+    cmp  r12, r13
+    jae  p1_bail
+    cmp  byte [r12], '('
+    jne  p1_bail
+    call p1_findfn
+    test eax, eax
+    jz   p1_bail
+    dec  eax
+    imul ecx, eax, FNT_SIZE
+    lea  rdx, [fl_fnt]
+    cmp  byte [rdx + rcx + 17], 0
+    je   p1_bail                ; call needs a class
+    jmp  .callgo
 .call:
     call p1_findfn
     test eax, eax
     jz   p1_bail
     dec  eax
+    imul ecx, eax, FNT_SIZE
+    lea  rdx, [fl_fnt]
+    cmp  byte [rdx + rcx + 17], 0
+    jne  p1_bail                ; a class is not called like a function
 .callgo:
     push rax                    ; the function
     movzx eax, byte [p1_stmtcall]
@@ -833,13 +1053,18 @@ section .bss
     p1_cy   resq 1
 section .text
 
-p1_cond_operand:                ; out: RAX
+p1_cond_operand:                ; out: RAX; [p1_ctype] = 0 num, 1 str
+    mov  byte [p1_ctype], 0
     call p1_blanks
     cmp  r12, r13
     jae  p1_bail
     movzx eax, byte [r12]
     cmp  al, '-'
     je   .num
+    cmp  al, "'"
+    je   .lit
+    cmp  al, '"'
+    je   .lit
     sub  eax, '0'
     cmp  eax, 9
     jbe  .num
@@ -852,17 +1077,52 @@ p1_cond_operand:                ; out: RAX
     cmp  al, '('
     je   p1_bail
     cmp  al, '.'
-    je   p1_bail
+    je   .dot
     cmp  al, '['
-    je   p1_bail
+    je   .idx
 .var:
     call p1_findvar
     test eax, eax
     jz   p1_bail
     dec  eax
     mov  edx, eax
+    imul r8d, edx, SYM_SIZE
+    lea  r9, [fl_syms]
+    movzx eax, byte [r9 + r8 + 17]
+    cmp  eax, 2
+    je   p1_bail                ; an lstr can not be compared
+    mov  [p1_ctype], al
     mov  eax, KIND_VAR
     jmp  p1_mkop
+.lit:
+    call p1_literal
+    cmp  rcx, 8
+    ja   p1_bail
+    mov  byte [p1_ctype], 1
+    ret
+.dot:                           ; text.length
+    call p1_findvar
+    test eax, eax
+    jz   p1_bail
+    dec  eax
+    mov  edx, eax
+    imul r8d, edx, SYM_SIZE
+    lea  r9, [fl_syms]
+    cmp  byte [r9 + r8 + 17], 0
+    je   p1_bail
+    jmp  p1_tlen
+.idx:                           ; text[i]
+    call p1_findvar
+    test eax, eax
+    jz   p1_bail
+    dec  eax
+    mov  edx, eax
+    imul r8d, edx, SYM_SIZE
+    lea  r9, [fl_syms]
+    cmp  byte [r9 + r8 + 17], 0
+    je   p1_bail
+    mov  byte [p1_ctype], 1
+    jmp  p1_tidx
 .num:
     call p1_number
     mov  rax, 0x0080000000000000        ; a number that does not fit 56 bits is left to the old compiler
@@ -894,6 +1154,8 @@ p1_condition:
 .nn:
     call p1_cond_operand
     mov  [p1_cx], rax
+    mov  al, [p1_ctype]
+    mov  [p1_ltype], al
     mov  qword [p1_cy], 0
     call p1_blanks
     cmp  r12, r13
@@ -901,6 +1163,8 @@ p1_condition:
     mov  al, [r12]
     cmp  al, ':'
     jne  .op
+    cmp  byte [p1_ltype], 0
+    jne  p1_bail                ; "if text:" is an error in the old compiler
     mov  byte [p1_cmpop], CMP_NZ
     jmp  .colon
 .op:
@@ -954,6 +1218,14 @@ p1_condition:
 .rhs:
     call p1_cond_operand
     mov  [p1_cy], rax
+    mov  al, [p1_ctype]
+    cmp  al, [p1_ltype]
+    jne  p1_bail
+    test al, al
+    jz   .rhs_ok
+    cmp  byte [p1_cmpop], CMP_NE        ; text: only == and !=
+    ja   p1_bail
+.rhs_ok:
     call p1_blanks
     cmp  r12, r13
     jae  p1_bail
@@ -1026,6 +1298,7 @@ p1_pop_blk:
     mov  [rdi + rcx + 2], al
     mov  eax, OP_ENDDEF
     mov  dword [p1_curfn], 0
+    mov  byte [p1_classmode], 0
 .e: xor  edx, edx
     xor  r8d, r8d
     xor  r9d, r9d
@@ -1037,11 +1310,30 @@ p1_pop_blk:
 ; the line at R12 (the indentation is read already, R12 is at the first character that is not a blank, R13 = end of the text)
 ; R14 = the end of this line (the newline or the end of the text)
 p1_statement:
+    mov  byte [p1_decltype], 0
+    call p1_word
+    test eax, eax
+    jz   p1_bail
+    P1_IS p1_k_private          ; private var / tvar / class / def: with one file it changes nothing (the word after it decides)
+    jz   .nopriv
+    call p1_blanks
     call p1_word
     test eax, eax
     jz   p1_bail
     P1_IS p1_k_var
+    jnz  .privok
+    P1_IS p1_k_tvar
+    jnz  .privok
+    P1_IS p1_k_def
+    jnz  .privok
+    P1_IS p1_k_class
+    jz   p1_bail
+.privok:
+.nopriv:
+    P1_IS p1_k_var
     jnz  .var
+    P1_IS p1_k_tvar
+    jnz  .tvar
     P1_IS p1_k_if
     jnz  .if
     P1_IS p1_k_elif
@@ -1056,6 +1348,10 @@ p1_statement:
     jnz  .for
     P1_IS p1_k_def
     jnz  .def
+    P1_IS p1_k_class
+    jnz  .class
+    P1_IS p1_k_call
+    jnz  .callclass
     P1_IS p1_k_ret
     jnz  .ret
     P1_IS p1_k_mem
@@ -1170,12 +1466,27 @@ p1_statement:
     xor  r10d, r10d
     jmp  p1_emit
 
+.tvar:                          ; a temporary variable: written like a var; the old compiler drops it at the end of the program (not in the summary)
+    mov  byte [p1_tvar], 1
+    jmp  .var0
 .var:
+    mov  byte [p1_tvar], 0
+.var0:
     mov  byte [p1_typed], 0
     call p1_blanks
     call p1_word
     test eax, eax
     jz   p1_bail
+    P1_IS p1_k_str
+    jz   .nstr
+    mov  byte [p1_decltype], 1
+    jmp  .vtext
+.nstr:
+    P1_IS p1_k_lstr
+    jz   .nlstr
+    mov  byte [p1_decltype], 2
+    jmp  .vtext
+.nlstr:
     P1_IS p1_k_num
     jnz  .vt
     P1_IS p1_k_int
@@ -1236,6 +1547,69 @@ p1_statement:
     xor  r10d, r10d
     jmp  p1_emit
 
+.vtext:                         ; var|tvar str|lstr name [= 'literal']
+    call p1_blanks
+    call p1_word
+    test eax, eax
+    jz   p1_bail
+    mov  rax, [p1_wstart]
+    mov  [p1_namep], rax
+    mov  rax, [p1_wlen]
+    mov  [p1_namel], rax
+    call p1_blanks
+    cmp  r12, r13
+    jae  .tnoinit
+    mov  al, [r12]
+    cmp  al, 10
+    je   .tnoinit
+    cmp  al, 13
+    je   .tnoinit
+    cmp  al, '#'
+    je   .tnoinit
+    cmp  al, '='
+    jne  p1_bail
+    inc  r12
+    call p1_blanks
+    call p1_literal             ; RAX = the operand, RCX = its length
+    cmp  byte [p1_decltype], 1
+    jne  .tl
+    cmp  rcx, 8                 ; a str holds 8 characters
+    ja   p1_bail
+.tl:
+    push rax
+    call p1_end
+    mov  rax, [p1_namep]
+    mov  [p1_wstart], rax
+    mov  rax, [p1_namel]
+    mov  [p1_wlen], rax
+    call p1_declare
+    mov  rdx, rax
+    push rdx
+    mov  eax, OP_DECL
+    xor  r8d, r8d
+    xor  r9d, r9d
+    movzx r10d, byte [p1_decltype]
+    call p1_emit
+    pop  rdx
+    pop  r8
+    mov  eax, OP_MOVE
+    xor  r9d, r9d
+    xor  r10d, r10d
+    jmp  p1_emit
+.tnoinit:
+    mov  rax, [p1_namep]
+    mov  [p1_wstart], rax
+    mov  rax, [p1_namel]
+    mov  [p1_wlen], rax
+    call p1_declare
+    mov  rdx, rax
+    mov  eax, OP_DECL
+    xor  r8d, r8d
+    xor  r9d, r9d
+    movzx r10d, byte [p1_decltype]
+    or   r10d, 0x1000           ; mods = MOD_NOINIT
+    jmp  p1_emit
+
 .noinit:                        ; var num x
     cmp  byte [p1_typed], 0
     je   p1_bail                ; "var x" with no type and no value is an error in the old compiler : DECL only (a global stays 0, a local is set to 0 by phase 3)
@@ -1268,6 +1642,10 @@ p1_statement:
     jz   p1_bail
     dec  eax
     mov  edx, eax
+    imul r8d, edx, SYM_SIZE
+    lea  r9, [fl_syms]
+    cmp  byte [r9 + r8 + 17], 0
+    jne  .tassign               ; a text variable
     mov  eax, KIND_VAR
     call p1_mkop
     push rax                    ; the variable
@@ -1323,6 +1701,94 @@ p1_statement:
     xor  r10d, r10d
     call p1_emit
     jmp  p1_end
+
+.tassign:                       ; text = 'literal' | text_var     text += 'literal' | text_var
+    mov  eax, KIND_VAR
+    call p1_mkop
+    push rax
+    call p1_blanks
+    cmp  r12, r13
+    jae  p1_bail
+    xor  ecx, ecx
+    mov  al, [r12]
+    cmp  al, '='
+    je   .tplain
+    cmp  al, '+'
+    jne  p1_bail
+    inc  r12
+    cmp  r12, r13
+    jae  p1_bail
+    cmp  byte [r12], '='
+    jne  p1_bail
+    mov  ecx, 1
+.tplain:
+    inc  r12
+    test ecx, ecx
+    jnz  .tv
+    cmp  r12, r13
+    jae  p1_bail
+    cmp  byte [r12], '='
+    je   p1_bail
+.tv:
+    push rcx
+    call p1_blanks
+    cmp  r12, r13
+    jae  p1_bail
+    mov  al, [r12]
+    cmp  al, "'"
+    je   .tlit
+    cmp  al, '"'
+    je   .tlit
+    call p1_word
+    test eax, eax
+    jz   p1_bail
+    cmp  r12, r13
+    jae  .tvar2
+    mov  al, [r12]
+    cmp  al, '('
+    je   p1_bail
+    cmp  al, '.'
+    je   p1_bail
+    cmp  al, '['
+    je   .tbr
+.tvar2:
+    call p1_findvar
+    test eax, eax
+    jz   p1_bail
+    dec  eax
+    mov  edx, eax
+    imul r8d, edx, SYM_SIZE
+    lea  r9, [fl_syms]
+    cmp  byte [r9 + r8 + 17], 0
+    je   p1_bail                ; a number is not text
+    mov  eax, KIND_VAR
+    call p1_mkop
+    jmp  .tgot
+.tbr:                           ; text[index]
+    call p1_findvar
+    test eax, eax
+    jz   p1_bail
+    dec  eax
+    mov  edx, eax
+    imul r8d, edx, SYM_SIZE
+    lea  r9, [fl_syms]
+    cmp  byte [r9 + r8 + 17], 0
+    je   p1_bail
+    call p1_tidx
+    jmp  .tgot
+.tlit:
+    call p1_literal
+.tgot:
+    push rax
+    call p1_end
+    pop  r8
+    pop  rcx
+    pop  rdx
+    mov  eax, OP_TSET
+    xor  r9d, r9d
+    mov  r10d, ecx
+    shl  r10d, 8
+    jmp  p1_emit
 
 .callstmt:                      ; the word is a function: rewind to the start of the word and read the call as an atom
     mov  rax, [p1_namep]
@@ -1403,6 +1869,10 @@ p1_statement:
     jz   p1_bail
     dec  eax
     mov  edx, eax
+    imul r8d, edx, SYM_SIZE
+    lea  r9, [fl_syms]
+    cmp  byte [r9 + r8 + 17], 0
+    jne  p1_bail
     mov  eax, KIND_VAR
     call p1_mkop
     push rax
@@ -1417,6 +1887,12 @@ p1_statement:
     cmp  byte [r12], '='
     je   p1_bail
     call p1_cond_operand
+    cmp  byte [p1_ctype], 0
+    jne  p1_bail                ; the target of a for is a number
+    mov  rcx, rax
+    shr  rcx, 56
+    cmp  ecx, KIND_TEMP
+    je   p1_bail                ; (and not text.length)
     push rax
     call p1_blanks
     cmp  r12, r13
@@ -1459,7 +1935,16 @@ p1_statement:
     mov  dword [r10 + 8], BLK_P_ELSE
     ret
 
+.callclass:                     ; call NAME(args) as a statement: read as an atom from the word "call"
+    mov  rax, [p1_wstart]
+    mov  [p1_namep], rax
+    jmp  .callstmt
+.class:
+    mov  byte [p1_classmode], 1
+    jmp  .defgo
 .def:
+    mov  byte [p1_classmode], 0
+.defgo:
     cmp  dword [p1_depth], 0
     jne  p1_bail
     call p1_blanks
@@ -1487,6 +1972,8 @@ p1_statement:
     mov  [rdi + 8], eax
     mov  dword [rdi + 12], 0
     mov  byte [rdi + 16], RT_UNSET
+    mov  al, [p1_classmode]
+    mov  [rdi + 17], al
     inc  dword [fl_nfn]
     lea  eax, [ecx + 1]
     mov  [p1_curfn], eax        ; the parameters belong to the def
@@ -1494,8 +1981,16 @@ p1_statement:
     call p1_blanks
     cmp  r12, r13
     jae  p1_bail
+    mov  qword [p1_argc], 0
     cmp  byte [r12], '('
+    je   .paren
+    cmp  byte [p1_classmode], 0 ; class NAME:  has no parameters
+    je   p1_bail
+    cmp  byte [r12], ':'
     jne  p1_bail
+    dec  r12
+    jmp  .noparams
+.paren:
     inc  r12
     xor  r11d, r11d
     mov  [p1_argc], r11
@@ -1514,6 +2009,8 @@ p1_statement:
     xor  r8d, r8d
     xor  r9d, r9d
     xor  r10d, r10d
+    movzx r10d, byte [p1_classmode]
+    shl  r10d, 9                ; mods bit 1: a class
     mov  eax, OP_DEF
     call p1_emit
     mov  eax, [fl_n]
@@ -1561,6 +2058,8 @@ p1_statement:
     xor  r8d, r8d
     xor  r9d, r9d
     xor  r10d, r10d
+    movzx r10d, byte [p1_classmode]
+    shl  r10d, 9                ; mods bit 1: a class
     mov  eax, OP_DEF
     call p1_emit
     mov  eax, [fl_n]
@@ -1584,6 +2083,8 @@ p1_statement:
     jae  p1_bail
     cmp  byte [r12], ':'
     je   .nortype
+    cmp  byte [p1_classmode], 0 ; (a class has no return type word)
+    jne  p1_bail
     call p1_word
     test eax, eax
     jz   p1_bail
@@ -1651,6 +2152,10 @@ p1_run:
     mov  qword [fl_tmp], 0
     mov  dword [fl_nsym], 0
     mov  dword [fl_nfn], 0
+    mov  byte [p1_classmode], 0
+    mov  byte [p1_tvar], 0
+    mov  dword [p1_nlits], 0
+    mov  byte [p1_decltype], 0
     mov  dword [p1_nstmt], 0
     mov  byte [p1_memused], 0
     mov  byte [p1_memsized], 0
@@ -1691,7 +2196,7 @@ p1_run:
     jae  .done
     inc  dword [p1_line]
     mov  [p1_lnstart], r12
-    ; the end of this line; no quotes and no ### on it
+    ; the end of this line; no backquote, no backslash and no ### on it (quotes are text literals: p1_literal reads them)
     mov  rsi, r12
 .scan:
     cmp  rsi, r13
@@ -1701,10 +2206,6 @@ p1_run:
     jz   p1_bail                ; a NUL byte: the old compiler reports UTF-16
     cmp  al, 10
     je   .scanned
-    cmp  al, "'"
-    je   p1_bail
-    cmp  al, '"'
-    je   p1_bail
     cmp  al, '`'
     je   p1_bail
     cmp  al, '\'

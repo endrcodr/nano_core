@@ -16,6 +16,7 @@
 ;   p2_dead       a variable that is never read (and is not a parameter) goes, with its stores, when every stored
 ;                 value is free of calls and of anything that could fail (a division by something that is not a known
 ;                 number other than 0).
+; for v = target: is a block (FOR .. ENDFOR); v counts as written and read, the target as read; a def with a for is not inlined.
 ; Removed records become OP_NOP. Nothing is removed that holds a declaration (a name must stay declared).
 ; --no-p2 skips this phase (--no-opt skips it too).
 ;
@@ -174,9 +175,13 @@ p2_constvars:
     je   .open
     cmp  eax, OP_DEF
     je   .open
+    cmp  eax, OP_FOR
+    je   .for
     cmp  eax, OP_ENDIF
     je   .close
     cmp  eax, OP_ENDLOOP
+    je   .close
+    cmp  eax, OP_ENDFOR
     je   .close
     cmp  eax, OP_ENDDEF
     je   .close
@@ -205,6 +210,9 @@ p2_constvars:
     lea  rcx, [p2_sw]
     mov  byte [rcx + rdx], 2
     jmp  .next
+.for:                           ; for v = target: a block, and v is written (the loop steps it)
+    inc  r14d
+    jmp  .write
 .write:                         ; a store to a variable (a temporary is not one)
     mov  rax, [rbx + 8]
     mov  ecx, KIND_VAR
@@ -219,6 +227,8 @@ p2_constvars:
     call .symof
     jae  .next
     mov  r15, rdx               ; the symbol
+    cmp  byte [rbx + 2], 0      ; text: never a constant (a text variable without a value is not the number 0)
+    jne  .bad
     lea  rcx, [fl_syms]
     mov  rax, r15
     imul rax, rax, SYM_SIZE
@@ -288,6 +298,8 @@ p2_constvars:
     cmp  eax, OP_MOD
     jbe  .s_bin
 .s_more:
+    cmp  eax, OP_FOR
+    je   .s_b                   ; the target (the loop variable is written, so it is never a constant)
     cmp  eax, OP_IF
     je   .s_bc
     cmp  eax, OP_ELIF
@@ -586,6 +598,10 @@ p2_find:
     je   .open
     cmp  eax, OP_UNTIL
     je   .open
+    cmp  eax, OP_FOR
+    je   .open
+    cmp  eax, OP_ENDFOR
+    je   .endfor
     cmp  eax, OP_ELIF
     je   .sib
     cmp  eax, OP_ELSE
@@ -622,6 +638,12 @@ p2_find:
     cmp  edx, 2
     je   .none
     jmp  .found
+.endfor:                        ; the end of a for inside what is searched (one at depth 0 means the blocks are not well formed)
+    test r8d, r8d
+    jz   .none
+    dec  r8d
+    inc  ecx
+    jmp  .l
 .endloop:
     test r8d, r8d
     jz   .endloop0
@@ -1067,6 +1089,16 @@ p2_dead:
     cmp  eax, OP_MOD
     jbe  .s_bin
 .s_more:
+    cmp  eax, OP_TSET
+    je   .s_tset
+    cmp  eax, OP_DECL
+    je   .s_tdecl
+    cmp  eax, OP_TLEN
+    je   .s_tlen
+    cmp  eax, OP_TIDX
+    je   .s_tidx
+    cmp  eax, OP_FOR
+    je   .s_for
     cmp  eax, OP_IF
     je   .s_bc
     cmp  eax, OP_ELIF
@@ -1087,6 +1119,30 @@ p2_dead:
     jz   .s_next
 .s_a:
     mov  rax, [rbx + 8]
+    call p2_markread
+    jmp  .s_next
+.s_tset:                        ; text assignment: the variable and the value are read (a text variable is never removed)
+    mov  rax, [rbx + 16]
+    call p2_markread
+    jmp  .s_a
+.s_tlen:                        ; text.length reads the text variable
+    mov  rax, [rbx + 16]
+    call p2_markread
+    jmp  .s_next
+.s_tidx:                        ; text[i] reads the text variable and the index
+    mov  rax, [rbx + 16]
+    call p2_markread
+    mov  rax, [rbx + 24]
+    call p2_markread
+    jmp  .s_next
+.s_tdecl:
+    cmp  byte [rbx + 2], 0
+    je   .s_next
+    jmp  .s_a
+.s_for:                         ; the loop variable is read (the loop compares it) and so is the target
+    mov  rax, [rbx + 8]
+    call p2_markread
+    mov  rax, [rbx + 16]
     call p2_markread
     jmp  .s_next
 .s_call:
@@ -1329,6 +1385,10 @@ p2_finish:
     cmp  eax, FNT_MAX
     jae  .r
     mov  esi, eax
+    imul eax, eax, FNT_SIZE
+    lea  rdx, [fl_fnt]
+    cmp  byte [rdx + rax + 17], 0
+    jne  .r                     ; (a class is not inlined: its variables are global)
     lea  rdx, [p2_fdef]
     mov  ecx, [rdx + rsi*4]
     mov  r8d, ecx
@@ -1361,6 +1421,19 @@ p2_finish:
     je   .r
     cmp  r8d, OP_DEF
     je   .r
+    cmp  r8d, OP_FOR
+    je   .r                     ; (a def with a for loop is not inlined)
+    cmp  r8d, OP_TSET
+    je   .r                     ; (nor one with text)
+    cmp  r8d, OP_TLEN
+    je   .r
+    cmp  r8d, OP_TIDX
+    je   .r
+    cmp  r8d, OP_DECL
+    jne  .nd
+    cmp  byte [rax + 2], 0
+    jne  .r
+.nd:
     cmp  r8d, OP_RET
     jne  .n
     lea  r8d, [ecx + 1]

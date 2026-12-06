@@ -6256,6 +6256,13 @@ emit_label_p:
     je   .ret
     cmp  byte [cur_class], 0    ; a class has no local variables
     jne  .ret
+    cmp  byte [p3_active], 0
+    je   .legacy
+    call p3_isown               ; the new pipeline: its own symbol table says whether the variable belongs to the def
+    test eax, eax
+    jz   .ret
+    jmp  .at
+.legacy:
     push rdi                    ; inside a def: a variable of the def gets  @<id>  after its name
     push rcx
     mov  rdi, [lbl_ptr]
@@ -6267,6 +6274,7 @@ emit_label_p:
     jz   .ret
     cmp  rax, [scope_lo]
     jb   .ret
+.at:
     EMIT s_at
     mov  eax, [cur_fn_id]
     call emit_dec
