@@ -21,6 +21,8 @@ section .bss
     p3_tuse     resb FL_MAX     ; temporary -> times it is used
     p3_site     resd 1          ; call sites so far (numbered in the order the old compiler met them)
     p3_chain    resd 1          ; if / loop chains so far
+    p3_bch      resq 1          ; the BCHAIN record being written
+    p3_bi       resd 1
     p3_sp       resq 1          ; stack pointer to go back to when giving up
     p3_depth    resd 1
     p3_blk      resb P3_BLK_MAX * 16    ; +0 chain, +4 k, +8 kind (1 if, 2 else, 3 loop, 4 def)
@@ -129,6 +131,18 @@ p3_scan:
     je   .ret
     cmp  eax, OP_CALL
     je   .call
+    cmp  eax, OP_BOOL
+    je   .bool
+    cmp  eax, OP_BCHAIN
+    je   .bchain
+    cmp  eax, OP_BTERM
+    je   .bterm
+    cmp  eax, OP_BSHIFT
+    je   .bshift
+    cmp  eax, OP_BFROM
+    je   .bfrom
+    cmp  eax, OP_BTONUM
+    je   .bshift
     cmp  eax, OP_DEF
     je   .def
     cmp  eax, OP_ARG
@@ -150,6 +164,40 @@ p3_scan:
     call p3_define
     mov  rax, [rbx + 24]
     call p3_use
+    jmp  .other
+.bool:                          ; bool a < b: defines a temporary, reads two operands
+    mov  rax, [rbx + 8]
+    mov  edx, r12d
+    call p3_define
+    mov  rax, [rbx + 16]
+    call p3_use
+    mov  rax, [rbx + 24]
+    call p3_use
+    jmp  .other
+.bchain:                        ; a bin chain: defines a temporary, reads its first term
+    mov  rax, [rbx + 8]
+    mov  edx, r12d
+    call p3_define
+    mov  rax, [rbx + 16]
+    call p3_use
+    jmp  .other
+.bterm:                         ; a further term of a chain
+    mov  rax, [rbx + 8]
+    call p3_use
+    jmp  .other
+.bshift:                        ; a shifted bin: defines a temporary, reads the bin
+    mov  rax, [rbx + 8]
+    mov  edx, r12d
+    call p3_define
+    mov  rax, [rbx + 16]
+    call p3_use
+    jmp  .other
+.bfrom:                         ; bin(n)
+    mov  rax, [rbx + 8]
+    mov  edx, r12d
+    call p3_define
+    mov  rax, [rbx + 16]
+    call p3_use                 ; (the number may be an expression)
     jmp  .other
 .tsetuse:
     mov  rax, [rbx + 16]
@@ -232,6 +280,18 @@ p3_scan:
     mov  rax, [rbx + 8]         ; the function: the number of parameters has to match
     mov  rdx, 0x00FFFFFFFFFFFFFF
     and  rax, rdx
+    cmp  rax, FS_ID_BASE
+    jb   .ownfn
+    sub  eax, FS_ID_BASE        ; an fs. function: from the table of Phase 1
+    cmp  eax, 16
+    jae  p3_bail
+    lea  rdx, [p1_fsinfo]
+    movzx eax, byte [rdx + rax*2]
+    cmp  eax, ecx
+    jne  p3_bail
+    lea  r12d, [r12d + ecx + 1]
+    jmp  .rec
+.ownfn:
     imul rax, rax, FNT_SIZE
     lea  rdx, [fl_fnt]
     cmp  [rdx + rax + 12], ecx
@@ -320,6 +380,10 @@ p3_atom:
     je   .t_tlen
     cmp  eax, OP_TIDX
     je   .t_tidx
+    cmp  eax, OP_BOOL
+    je   .t_bool
+    cmp  eax, OP_BTONUM
+    je   .t_bnum
     cmp  eax, OP_ADD
     jb   p3_bail
     cmp  eax, OP_MOD
@@ -359,6 +423,43 @@ p3_atom:
     mov  rax, [rbx + 16]
     call p3_atom
     jmp  .out
+.t_bnum:                        ; num(b)
+    mov  rax, [rbx + 16]
+    call p3_binval
+    call write_bin_to_num
+    jmp  .out
+.t_bool:                        ; bool a < b : the comparison as a value (1 / 0)
+    mov  rax, [rbx + 16]
+    call p3_atom
+    call write_mov_rbx_rax
+    mov  rax, [rbx + 24]
+    test rax, rax
+    jnz  .b_rhs
+    EMIT s_mov_rax
+    xor  eax, eax
+    call emit_dec
+    EMIT s_nl
+    jmp  .b_op
+.b_rhs:
+    call p3_atom
+    mov  rax, [rbx + 16]
+    mov  rcx, rax
+    shr  rcx, 56
+    cmp  ecx, KIND_VAR
+    jne  .b_op
+    call p3_symtype
+    cmp  eax, 3
+    jne  .b_op
+    call write_bin_eq
+.b_op:
+    movzx eax, byte [rbx + 2]
+    test eax, eax
+    jnz  .b_have
+    mov  eax, CMP_NE
+.b_have:
+    mov  [cond_op], al
+    call write_setcc
+    jmp  .out
 .t_tidx:                        ; text[i]
     mov  rdx, rbx
     call p3_tidx
@@ -383,6 +484,9 @@ p3_atom:
     cmp  eax, 1
     je   .tl1
     mov  ecx, EX_LSTR_LEN
+    cmp  eax, 3
+    jne  .tl1
+    mov  ecx, EX_BIN_LEN
 .tl1:
     mov  [expr_kind], cl
     mov  byte [expr_type], 0
@@ -401,10 +505,71 @@ p3_atom:
     EMIT s_nl
     jmp  .out
 .var:
+    mov  rax, rbx
+    call p3_symtype
+    cmp  eax, 3
+    je   .var_bin
     EMIT s_mov_rax_b
     mov  rax, rbx
     call p3_label
     EMIT s_rbr_nl
+    jmp  .out
+.var_bin:                       ; a bin: its address
+    mov  rax, rbx
+    call p3_symname
+    mov  [expr_name], rdx
+    mov  [expr_len], r8
+    mov  byte [expr_type], 3
+    mov  byte [expr_kind], EX_COPY
+    call write_expr
+.out:
+    pop  rbx
+    ret
+
+; RAX = an argument of an fs. call (a text literal or a text variable): the code that leaves it in rax as a text builder (type lstr)
+p3_textarg:
+    push rbx
+    mov  rbx, rax
+    shr  rax, 56
+    cmp  eax, KIND_STR
+    je   .lit
+    cmp  eax, KIND_VAR
+    jne  p3_bail
+    mov  rax, rbx
+    call p3_symname
+    mov  [expr_name], rdx
+    mov  [expr_len], r8
+    mov  rax, rbx
+    call p3_symtype
+    mov  byte [expr_kind], EX_COPY
+    cmp  eax, 1
+    je   .strv
+    cmp  eax, 2
+    jne  p3_bail
+    mov  byte [expr_type], 2
+    mov  byte [ex_type], 2
+    call write_expr
+    jmp  .out
+.strv:
+    mov  byte [expr_type], 1
+    mov  byte [ex_type], 1
+    call write_expr
+    call write_str_to_sb
+    jmp  .out
+.lit:
+    mov  rax, rbx
+    call p3_litget
+    cmp  qword [vd_lit_len], 8
+    ja   .long
+    call pack_str_lit
+    mov  [cmp_imm], rax
+    mov  byte [ex_type], 1
+    call write_mov_rax_imm
+    call write_str_to_sb
+    jmp  .out
+.long:
+    mov  byte [ex_type], 2
+    call write_lit_lstr
 .out:
     pop  rbx
     ret
@@ -433,11 +598,43 @@ p3_call:
     lea  rax, [rdi + 1]
     shl  rax, 5
     mov  rax, [rsi + rax + 8]
+    cmp  ebx, FS_ID_BASE
+    jae  .fsarg
     call p3_atom
     EMIT s_push_rax
     inc  rdi
     jmp  .arg
+.fsarg:                         ; a text argument: the value, a str turned into a text builder, then copied to this call site's buffer
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push rbx
+    call p3_textarg
+    pop  rbx
+    pop  r13
+    pop  r12
+    pop  rdi
+    pop  rsi
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push rbx
+    mov  [w_site], r13d
+    mov  eax, 2
+    mov  ecx, edi
+    call write_arg_push
+    pop  rbx
+    pop  r13
+    pop  r12
+    pop  rdi
+    pop  rsi
+    inc  rdi
+    jmp  .arg
 .go:
+    cmp  ebx, FS_ID_BASE
+    jae  .fs
     cmp  ebx, FNT_BUILTIN
     ja   .builtin
     lea  r8, [p3_frec]
@@ -508,6 +705,15 @@ p3_call:
     pop  rsi
     pop  rbx
     ret
+
+.fs:                            ; the old compiler's own record of the fs. function
+    lea  eax, [ebx - 1 - FS_ID_BASE]
+    cmp  eax, 16
+    jae  p3_bail
+    imul eax, eax, FN_SIZE
+    lea  r8, [fs_table]
+    add  r8, rax
+    jmp  .named
 
 ; (the stand-ins: 63 = mem.get, 62 = mem.set; the record is the old compiler's own)
 .builtin:
@@ -621,6 +827,15 @@ p3_cond:
     jmp  .op
 .rhs:
     call p3_atom
+    mov  rax, [rbx + 16]
+    mov  rcx, rax
+    shr  rcx, 56
+    cmp  ecx, KIND_VAR
+    jne  .op
+    call p3_symtype
+    cmp  eax, 3
+    jne  .op
+    call write_bin_eq           ; two bins: the comparison is made on 1 / 0
 .op:
     movzx eax, byte [rbx + 8]
     test eax, eax
@@ -709,11 +924,24 @@ p3_run:
     je   .next                  ; written where its temporary is used
     cmp  eax, OP_TIDX
     je   .next
+    cmp  eax, OP_BOOL
+    je   .next                  ; written where its temporary is used
+    cmp  eax, OP_BCHAIN
+    je   .bchain                ; likewise: skip it and its terms
+    cmp  eax, OP_BSHIFT
+    je   .next
+    cmp  eax, OP_BFROM
+    je   .next
+    cmp  eax, OP_BTONUM
+    je   .next
     jmp  p3_bail                ; (OP_PARAM is consumed by its DEF, OP_ARG by its CALL)
 
 .next:
     inc  r12d
     jmp  .rec
+.bchain:
+    add  r12d, [rbx + 24]
+    jmp  .next
 .memsize:                       ; mem.size N: a directive, nothing is written
     mov  rax, [rbx + 8]
     mov  rcx, 0x00FFFFFFFFFFFFFF
@@ -775,6 +1003,8 @@ p3_run:
 
 ; var str|lstr x [= 'literal']: the old compiler's own writer
 .tdecl:
+    cmp  byte [rbx + 2], 3
+    je   .bdecl
     mov  rax, [rbx + 8]
     call p3_symname
     mov  [vd_name], rdx
@@ -799,6 +1029,10 @@ p3_run:
     cmp  rax, [rbx + 8]
     jne  p3_bail
     mov  rax, [rbx + 32 + 16]
+    mov  rcx, rax
+    shr  rcx, 56
+    cmp  ecx, KIND_TEMP
+    je   .tdcall
     call p3_litget              ; -> vd_lit_ptr / vd_lit_len
     mov  byte [vd_has_init], 1
     cmp  byte [vd_type], 1
@@ -816,8 +1050,72 @@ p3_run:
     add  r12d, 2
     jmp  .rec
 
+.tdcall:                        ; var lstr x = fs.read(...): the call's code first, then the declaration and the store
+    cmp  byte [vd_type], 2
+    jne  p3_bail
+    call p3_atom
+    mov  byte [ex_type], 2
+    mov  byte [vd_init_kind], 2
+    mov  byte [vd_has_init], 1
+    mov  qword [vd_lit_len], 0
+    jmp  .td2
+
+; var bin x [= 0b1010 | other_bin]: the value's code first, then the declaration and the store (like the old compiler)
+.bdecl:
+    test byte [rbx + 3], P3_MOD_NOINIT
+    jnz  .bd_noinit
+    cmp  word [rbx + 32], OP_MOVE
+    jne  p3_bail
+    mov  rax, [rbx + 32 + 8]
+    cmp  rax, [rbx + 8]
+    jne  p3_bail
+    mov  rax, [rbx + 32 + 16]
+    call p3_binval
+    mov  byte [vd_init_kind], 2
+    mov  byte [vd_has_init], 1
+    jmp  .bd_go
+.bd_noinit:
+    mov  byte [vd_init_kind], 0
+    mov  byte [vd_has_init], 0
+.bd_go:
+    mov  rax, [rbx + 8]
+    call p3_symname
+    mov  [vd_name], rdx
+    mov  [vd_len], r8
+    mov  byte [vd_type], 5
+    push rbx
+    push r12
+    call write_var
+    pop  r12
+    pop  rbx
+    test byte [rbx + 3], P3_MOD_NOINIT
+    jnz  .next
+    add  r12d, 2
+    jmp  .rec
+
+; bin = 0b1010 | other_bin
+.bset:
+    mov  rax, [rbx + 16]
+    call p3_binval
+    mov  rax, [rbx + 8]
+    call p3_symname
+    mov  [st_name], rdx
+    mov  [st_len], r8
+    mov  byte [st_type], 5
+    mov  byte [as_kind], 0
+    push rbx
+    push r12
+    call write_assign
+    pop  r12
+    pop  rbx
+    jmp  .next
+
 ; text = 'literal' | other_text   /   text += ...
 .tset:
+    mov  rax, [rbx + 8]
+    call p3_symtype
+    cmp  eax, 3
+    je   .bset
     mov  rax, [rbx + 8]
     call p3_symname
     mov  [st_name], rdx
@@ -868,11 +1166,20 @@ p3_run:
     shl  rax, 5
     lea  rdx, [fl_buf]
     add  rdx, rax
+    cmp  word [rdx], OP_CALL
+    je   .ts_call
     cmp  word [rdx], OP_TIDX
     jne  p3_bail
     push rbx
     push r12
     call p3_tidx
+    jmp  .ts_go
+.ts_call:                       ; text = fs.read(...)
+    mov  rax, rdx
+    push rbx
+    push r12
+    call p3_call
+    mov  byte [ex_type], 2
     jmp  .ts_go
 .ts_lit:
     call p3_litget
@@ -1185,6 +1492,8 @@ p3_tidx:
     mov  rdx, [rsp]
     mov  rax, [rdx + 16]
     call p3_symtype
+    cmp  eax, 3
+    je   .ti_bin
     mov  ecx, EX_STR_IDX
     cmp  eax, 1
     je   .ti1
@@ -1214,7 +1523,140 @@ p3_tidx:
 .ti_go:
     jmp  write_expr
 
-; RAX = a VAR operand: EAX = the type of its symbol (0 num, 1 str, 2 lstr)
+; bin[position]: push rbx, the position, then the old compiler's index code.  RDX = the TIDX record (on the stack)
+.ti_bin:
+    pop  rdx
+    push rdx
+    EMIT s_push_rbx
+    mov  rdx, [rsp]
+    mov  rax, [rdx + 24]
+    call p3_atom
+    pop  rdx
+    mov  rax, [rdx + 16]
+    call p3_symname
+    mov  [expr_name], rdx
+    mov  [expr_len], r8
+    jmp  write_bin_idx_end
+
+; RAX = a bin value (a bin literal, or a bin variable): the code that leaves its address in rax
+p3_binval:
+    mov  rcx, rax
+    shr  rcx, 56
+    cmp  ecx, KIND_TEMP
+    je   .chain
+    jmp  p3_binterm
+.chain:                         ; [not] t0 op t1 ...: the old compiler's accumulator code
+    mov  rcx, 0x00FFFFFFFFFFFFFF
+    and  rax, rcx
+    cmp  rax, FL_MAX
+    jae  p3_bail
+    lea  rdx, [p3_tdef]
+    mov  eax, [rdx + rax*4]
+    test eax, eax
+    jz   p3_bail
+    dec  eax
+    shl  rax, 5
+    lea  rdx, [fl_buf]
+    add  rdx, rax
+    movzx eax, word [rdx]
+    cmp  eax, OP_BSHIFT
+    je   .bshift
+    cmp  eax, OP_BFROM
+    je   .bfrom
+    cmp  eax, OP_BCHAIN
+    jne  p3_bail
+    mov  [p3_bch], rdx
+    mov  rax, [rdx + 16]
+    call p3_binterm
+    mov  rdx, [p3_bch]
+    test byte [rdx + 3], 1
+    jz   .nolead
+    call write_bin_load
+    call write_bin_not
+    call write_bin_result
+    jmp  .terms
+.nolead:
+    cmp  qword [rdx + 24], 0
+    je   p3_bail
+    call write_bin_load
+.terms:
+    mov  dword [p3_bi], 0
+.t: mov  rdx, [p3_bch]
+    mov  eax, [p3_bi]
+    cmp  rax, [rdx + 24]
+    jae  .out
+    inc  eax
+    mov  [p3_bi], eax
+    shl  rax, 5
+    add  rdx, rax
+    cmp  word [rdx], OP_BTERM
+    jne  p3_bail
+    movzx eax, byte [rdx + 2]
+    mov  [ex_op], al
+    mov  rax, [rdx + 8]
+    call p3_binterm
+    call write_bin_op
+    call write_bin_result
+    jmp  .t
+.out:
+    ret
+.bshift:                        ; term << amount: the bin waits on the stack, the amount goes to rax
+    push rdx
+    mov  rax, [rdx + 16]
+    call p3_binval
+    call write_push_rax
+    mov  rdx, [rsp]
+    mov  rax, [rdx + 24]
+    call p3_atom
+    pop  rdx
+    movzx eax, byte [rdx + 2]
+    jmp  write_shift_end
+.bfrom:                         ; bin(n)
+    mov  rax, [rdx + 16]
+    call p3_atom
+    jmp  write_bin_from_num
+
+p3_binterm:
+    mov  rcx, rax
+    shr  rcx, 56
+    cmp  ecx, KIND_TEMP
+    je   p3_binval
+    push rbx
+    push r12
+    push rsi
+    mov  rcx, rax
+    shr  rcx, 56
+    cmp  ecx, KIND_STR
+    je   .lit
+    cmp  ecx, KIND_VAR
+    jne  p3_bail
+    push rax
+    call p3_symname
+    mov  [expr_name], rdx
+    mov  [expr_len], r8
+    pop  rax
+    call p3_symtype
+    cmp  eax, 3
+    jne  p3_bail
+    mov  byte [expr_type], 3
+    mov  byte [ex_type], 3
+    mov  byte [expr_kind], EX_COPY
+    call write_expr
+    jmp  .out
+.lit:
+    call p3_litget
+    mov  rsi, [vd_lit_ptr]
+    mov  r12, rsi
+    add  r12, [vd_lit_len]
+    call parse_bin_lit
+    call write_lit_bin
+.out:
+    pop  rsi
+    pop  r12
+    pop  rbx
+    ret
+
+; RAX = a VAR operand: EAX = the type of its symbol (0 num, 1 str, 2 lstr, 3 bin)
 p3_symtype:
     mov  ecx, 0x00FFFFFF
     and  eax, ecx
@@ -1316,6 +1758,7 @@ compile:
     mov  byte [mem_sized], 0
     mov  dword [mem_size], 0x100000
     mov  dword [lit_ctr], 0
+    mov  dword [ca_n], 0
     mov  byte [p3_active], 1
     call out_begin
     call p3_run
@@ -1361,6 +1804,7 @@ compile:
 .old:
     mov  byte [p3_active], 0
     mov  dword [lit_ctr], 0
+    mov  dword [ca_n], 0
     add  rsp, 32
     pop  r15
     pop  r14

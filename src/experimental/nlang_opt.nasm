@@ -1095,6 +1095,14 @@ p2_dead:
     je   .s_tdecl
     cmp  eax, OP_TLEN
     je   .s_tlen
+    cmp  eax, OP_BOOL
+    je   .s_bool
+    cmp  eax, OP_BSHIFT
+    je   .s_bool
+    cmp  eax, OP_BFROM
+    je   .s_bool
+    cmp  eax, OP_BTONUM
+    je   .s_bool
     cmp  eax, OP_TIDX
     je   .s_tidx
     cmp  eax, OP_FOR
@@ -1125,6 +1133,12 @@ p2_dead:
     mov  rax, [rbx + 16]
     call p2_markread
     jmp  .s_a
+.s_bool:                        ; bool a < b reads both operands
+    mov  rax, [rbx + 16]
+    call p2_markread
+    mov  rax, [rbx + 24]
+    call p2_markread
+    jmp  .s_next
 .s_tlen:                        ; text.length reads the text variable
     mov  rax, [rbx + 16]
     call p2_markread
@@ -1426,6 +1440,16 @@ p2_finish:
     cmp  r8d, OP_TSET
     je   .r                     ; (nor one with text)
     cmp  r8d, OP_TLEN
+    je   .r
+    cmp  r8d, OP_BOOL
+    je   .r                     ; (nor one with bool)
+    cmp  r8d, OP_BCHAIN
+    je   .r
+    cmp  r8d, OP_BSHIFT
+    je   .r
+    cmp  r8d, OP_BFROM
+    je   .r
+    cmp  r8d, OP_BTONUM
     je   .r
     cmp  r8d, OP_TIDX
     je   .r
