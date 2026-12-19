@@ -61,7 +61,9 @@ OP_BTERM    equ 29              ; a = a term (VAR bin / STR literal), type byte 
 OP_BSHIFT   equ 30              ; a = TEMP (a bin), b = the bin (VAR / STR / TEMP), c = the amount (IMM / VAR num), type byte: 0 <<  1 >>  2 <<<  3 >>>
 OP_BFROM    equ 31              ; a = TEMP (a bin), b = the number (IMM / VAR num): bin(n)
 OP_BTONUM   equ 32              ; a = TEMP (a num), b = a bin (VAR / STR / TEMP): num(b), the lowest 64 bits
-OP_COUNT    equ 33
+OP_BSLICE   equ 33              ; a = TEMP (a bin), b = the bin VAR, c = lo (IMM / VAR / TEMP): bin[lo:hi]; the next record is a BHI
+OP_BHI      equ 34              ; a = hi (IMM / VAR / TEMP): the second half of the BSLICE before it
+OP_COUNT    equ 35
 FNT_BUILTIN equ 60              ; the last 4 slots of the function table stand in for the built-ins: 63 = mem.get, 62 = mem.set
 FN_MEMGET   equ 63
 FN_MEMSET   equ 62
@@ -155,7 +157,7 @@ section .bss
     p1_defrec resd 1
 section .text
 section .data
-STR fl_opnames, `NOP     DECL    MOVE    ADD     SUB     MUL     DIV     MOD     IF      ELIF    ELSE    ENDIF   WHILE   UNTIL   ENDLOOP DEF     PARAM   ENDDEF  RET     CALL    ARG     MEMSIZE FOR     ENDFOR  TSET    TLEN    TIDX    BOOL    BCHAIN  BTERM   BSHIFT  BFROM   BTONUM  `
+STR fl_opnames, `NOP     DECL    MOVE    ADD     SUB     MUL     DIV     MOD     IF      ELIF    ELSE    ENDIF   WHILE   UNTIL   ENDLOOP DEF     PARAM   ENDDEF  RET     CALL    ARG     MEMSIZE FOR     ENDFOR  TSET    TLEN    TIDX    BOOL    BCHAIN  BTERM   BSHIFT  BFROM   BTONUM  BSLICE  BHI     `
 STR fl_cmpnames, `nz eq ne lt gt le ge `
 STR fl_s_not,   `not `
 STR fl_s_t,     `t`
@@ -221,6 +223,7 @@ section .bss
     p1_bpre     resb 1
     p1_bkind    resb 1
     p1_bdepth   resb 1          ; 1 while p1_binexpr is running
+    p1_bnoc     resb 1          ; 1 inside num( ): a comma is not a join
     p1_bops     resb 16
     p1_bterms   resq 17
     p1_memused  resb 1          ; a mem. function has been used
@@ -406,7 +409,7 @@ p1_binoperand:
     cmp  al, '.'
     je   p1_bail
     cmp  al, '['
-    je   p1_bail
+    je   .sl
 .v: call p1_findvar
     test eax, eax
     jz   p1_bail
@@ -418,6 +421,86 @@ p1_binoperand:
     jne  p1_bail
     mov  eax, KIND_VAR
     jmp  p1_mkop
+.sl:                            ; bin[lo:hi]  (bin[p] is a number: the old compiler's here)
+    call p1_findvar
+    test eax, eax
+    jz   p1_bail
+    dec  eax
+    mov  edx, eax
+    imul r8d, edx, SYM_SIZE
+    lea  r9, [fl_syms]
+    cmp  byte [r9 + r8 + 17], 3
+    jne  p1_bail
+    mov  eax, KIND_VAR
+    call p1_mkop
+    push rax                    ; the bin
+    inc  r12                    ; [
+    call p1_scan_call
+    call p1_expr
+    push rax                    ; lo
+    call p1_blanks
+    cmp  r12, r13
+    jae  p1_bail
+    cmp  byte [r12], ':'
+    jne  p1_bail
+    inc  r12
+    call p1_expr
+    push rax                    ; hi
+    call p1_blanks
+    cmp  r12, r13
+    jae  p1_bail
+    cmp  byte [r12], ']'
+    jne  p1_bail
+    inc  r12
+    call p1_newtemp
+    mov  rdx, rax
+    pop  r11                    ; hi
+    pop  r9                     ; lo
+    pop  r8                     ; the bin
+    push rdx
+    push r11
+    mov  eax, OP_BSLICE
+    xor  r10d, r10d
+    call p1_emit
+    pop  rdx
+    mov  eax, OP_BHI
+    xor  r8d, r8d
+    xor  r9d, r9d
+    xor  r10d, r10d
+    call p1_emit
+    pop  rax                    ; the result temporary
+    ret
+
+; a lone 0 or 1 (not followed by a letter, digit, _ or .): consumed, RAX = the IMM operand; else RAX = 0
+p1_bitlit:
+    cmp  r12, r13
+    jae  .no
+    mov  al, [r12]
+    cmp  al, '0'
+    je   .ok
+    cmp  al, '1'
+    jne  .no
+.ok:
+    lea  rcx, [r12 + 1]
+    cmp  rcx, r13
+    jae  .yes
+    movzx edx, al
+    movzx eax, byte [r12 + 1]
+    cmp  al, '.'
+    je   .no
+    call p1_isid
+    test eax, eax
+    jnz  .no
+    mov  eax, edx
+.yes:
+    movzx edx, al
+    sub  edx, '0'
+    inc  r12
+    mov  eax, KIND_IMM
+    jmp  p1_mkop
+.no:
+    xor  eax, eax
+    ret
 
 ; a number argument (an IMM or a num VAR): out RAX
 p1_numarg:
@@ -565,6 +648,8 @@ p1_binexpr:
     je   .done
     cmp  al, ')'
     je   .done
+    cmp  al, ','
+    je   .join
     call p1_word
     test eax, eax
     jz   p1_bail
@@ -605,6 +690,26 @@ p1_binexpr:
     mov  [rdx + rcx], al
     call p1_blanks
     call p1_binterm
+    mov  ecx, [p1_bn]
+    lea  rdx, [p1_bterms]
+    mov  [rdx + rcx*8], rax
+    inc  dword [p1_bn]
+    jmp  .loop
+.join:                          ; a , b  joins the bits (a , 0 / a , 1 add one bit)
+    cmp  byte [p1_bnoc], 0
+    jne  .done                  ; inside num( ): not a join
+    inc  r12
+    mov  ecx, [p1_bn]
+    cmp  ecx, 16
+    jae  p1_bail
+    lea  rdx, [p1_bops]
+    mov  byte [rdx + rcx], 8
+    call p1_blanks
+    call p1_bitlit
+    test rax, rax
+    jnz  .jt
+    call p1_binterm
+.jt:
     mov  ecx, [p1_bn]
     lea  rdx, [p1_bterms]
     mov  [rdx + rcx*8], rax
@@ -1153,7 +1258,9 @@ p1_atom:
     jne  p1_bail
     inc  r12
     call p1_blanks
+    mov  byte [p1_bnoc], 1
     call p1_binexpr
+    mov  byte [p1_bnoc], 0
     push rax
     call p1_blanks
     cmp  r12, r13
@@ -1752,7 +1859,9 @@ p1_cond_operand:                ; out: RAX; [p1_ctype] = 0 num, 1 str
     jz   p1_bail
     inc  r12
     call p1_blanks
+    mov  byte [p1_bnoc], 1
     call p1_binexpr
+    mov  byte [p1_bnoc], 0
     push rax
     call p1_blanks
     cmp  r12, r13
@@ -3021,6 +3130,7 @@ p1_run:
     mov  byte [p1_indecl], 0
     mov  byte [p1_decltype], 0
     mov  byte [p1_bdepth], 0
+    mov  byte [p1_bnoc], 0
     mov  dword [p1_nstmt], 0
     mov  byte [p1_memused], 0
     mov  byte [p1_memsized], 0

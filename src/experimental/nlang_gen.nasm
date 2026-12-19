@@ -23,6 +23,7 @@ section .bss
     p3_chain    resd 1          ; if / loop chains so far
     p3_bch      resq 1          ; the BCHAIN record being written
     p3_bi       resd 1
+    p3_acc      resb 1          ; the bin accumulator already holds the chain so far
     p3_sp       resq 1          ; stack pointer to go back to when giving up
     p3_depth    resd 1
     p3_blk      resb P3_BLK_MAX * 16    ; +0 chain, +4 k, +8 kind (1 if, 2 else, 3 loop, 4 def)
@@ -143,6 +144,10 @@ p3_scan:
     je   .bfrom
     cmp  eax, OP_BTONUM
     je   .bshift
+    cmp  eax, OP_BSLICE
+    je   .bslice
+    cmp  eax, OP_BHI
+    je   .bhi
     cmp  eax, OP_DEF
     je   .def
     cmp  eax, OP_ARG
@@ -198,6 +203,17 @@ p3_scan:
     call p3_define
     mov  rax, [rbx + 16]
     call p3_use                 ; (the number may be an expression)
+    jmp  .other
+.bslice:                        ; b[lo:hi]: defines a temporary, reads lo (the BHI record behind it reads hi)
+    mov  rax, [rbx + 8]
+    mov  edx, r12d
+    call p3_define
+    mov  rax, [rbx + 24]
+    call p3_use
+    jmp  .other
+.bhi:
+    mov  rax, [rbx + 8]
+    call p3_use
     jmp  .other
 .tsetuse:
     mov  rax, [rbx + 16]
@@ -934,6 +950,10 @@ p3_run:
     je   .next
     cmp  eax, OP_BTONUM
     je   .next
+    cmp  eax, OP_BSLICE
+    je   .next
+    cmp  eax, OP_BHI
+    je   .next
     jmp  p3_bail                ; (OP_PARAM is consumed by its DEF, OP_ARG by its CALL)
 
 .next:
@@ -1563,22 +1583,25 @@ p3_binval:
     je   .bshift
     cmp  eax, OP_BFROM
     je   .bfrom
+    cmp  eax, OP_BSLICE
+    je   .bslice
     cmp  eax, OP_BCHAIN
     jne  p3_bail
     mov  [p3_bch], rdx
     mov  rax, [rdx + 16]
     call p3_binterm
     mov  rdx, [p3_bch]
+    mov  byte [p3_acc], 0
     test byte [rdx + 3], 1
     jz   .nolead
     call write_bin_load
     call write_bin_not
     call write_bin_result
+    mov  byte [p3_acc], 1
     jmp  .terms
 .nolead:
     cmp  qword [rdx + 24], 0
     je   p3_bail
-    call write_bin_load
 .terms:
     mov  dword [p3_bi], 0
 .t: mov  rdx, [p3_bch]
@@ -1592,14 +1615,48 @@ p3_binval:
     cmp  word [rdx], OP_BTERM
     jne  p3_bail
     movzx eax, byte [rdx + 2]
+    cmp  eax, 8
+    je   .join
     mov  [ex_op], al
+    cmp  byte [p3_acc], 0
+    jne  .have
+    push rdx
+    call write_bin_load         ; the first term goes into the accumulator
+    pop  rdx
+    mov  byte [p3_acc], 1
+.have:
     mov  rax, [rdx + 8]
     call p3_binterm
     call write_bin_op
     call write_bin_result
     jmp  .t
+.join:                          ; a , b : the left bin waits on the stack, the right one in rax, then the concatenation
+    push rdx
+    call write_push_rax
+    pop  rdx
+    mov  rax, [rdx + 8]
+    call p3_binterm
+    call write_bin_cat
+    mov  byte [p3_acc], 1
+    jmp  .t
 .out:
     ret
+.bslice:                        ; b[lo:hi]: lo waits on the stack, hi in rax
+    push rdx
+    call write_sub_begin
+    mov  rdx, [rsp]
+    mov  rax, [rdx + 24]
+    call p3_atom
+    call write_push_rax
+    mov  rdx, [rsp]
+    mov  rax, [rdx + 32 + 8]    ; the BHI record behind it
+    call p3_atom
+    pop  rdx
+    mov  rax, [rdx + 16]
+    call p3_symname
+    mov  [expr_name], rdx
+    mov  [expr_len], r8
+    jmp  write_bin_slice_end
 .bshift:                        ; term << amount: the bin waits on the stack, the amount goes to rax
     push rdx
     mov  rax, [rdx + 16]
@@ -1621,6 +1678,19 @@ p3_binterm:
     shr  rcx, 56
     cmp  ecx, KIND_TEMP
     je   p3_binval
+    cmp  ecx, KIND_IMM
+    jne  .nobit
+    push rbx
+    push r12
+    push rsi
+    mov  [bin_buf], al          ; a lone 0 or 1: a one-bit constant
+    mov  qword [bin_bits], 1
+    call write_lit_bin
+    pop  rsi
+    pop  r12
+    pop  rbx
+    ret
+.nobit:
     push rbx
     push r12
     push rsi

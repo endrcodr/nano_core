@@ -1103,6 +1103,10 @@ p2_dead:
     je   .s_bool
     cmp  eax, OP_BTONUM
     je   .s_bool
+    cmp  eax, OP_BSLICE
+    je   .s_bool
+    cmp  eax, OP_BHI
+    je   .s_a
     cmp  eax, OP_TIDX
     je   .s_tidx
     cmp  eax, OP_FOR
@@ -1450,6 +1454,10 @@ p2_finish:
     cmp  r8d, OP_BFROM
     je   .r
     cmp  r8d, OP_BTONUM
+    je   .r
+    cmp  r8d, OP_BSLICE
+    je   .r
+    cmp  r8d, OP_BHI
     je   .r
     cmp  r8d, OP_TIDX
     je   .r
