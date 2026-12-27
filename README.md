@@ -1,5 +1,5 @@
 # Nano: The easy-read, easy-compile coding language
-Nano is a coding language designed to be simple, straightforward, and easily readable by humans. It runs via a compiler to x86-64 ASM code, making it an excellent choice for coding applications and other such programs while remaining easy to read and debug.
+Nano is a coding language designed to be simple, straightforward, and easily readable by humans. It compiles to x86-64 ASM (v0.1.0-0.2.2-exp) or directly to an executable (v0.2.3+) making it an excellent choice for coding applications and other such programs while remaining easy to read and debug.
 
 # Getting started:
 Start by learning the basics of Python. This language was built primarily on the Python language, and many scripts that work in Python will work in Nano, as long as it doesn't involve any extensions that haven't yet been ported to Nano. Nano is a lower-level language, however, and studying Nano-specific syntax is never a bad idea.
